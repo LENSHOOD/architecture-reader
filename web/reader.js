@@ -800,7 +800,8 @@
         ),
       )
       .join('');
-    const activeEdge = state.step === sceneEdgeStep ? sceneEdge : state.edge;
+    const activeEdge =
+      scenario && state.step === sceneEdgeStep ? sceneEdge : state.edge;
     const cards = Object.entries(positions)
       .map(([id, [x, y]]) => {
         const n = nodes[id];
@@ -1718,12 +1719,13 @@
         openScene();
         break;
       case 'step':
-        if (!Number.isInteger(Number(value)) || value < 0 || value > sceneLast) return;
+        if (!scenario || !Number.isInteger(Number(value)) || value < 0 || value > sceneLast)
+          return;
         state.step = Number(value);
         state.view = 'map';
         break;
       case 'branch':
-        if (!Object.hasOwn(scenario.branches, value)) return;
+        if (!scenario || !Object.hasOwn(scenario.branches, value)) return;
         state.step = sceneLast;
         state.branch = value;
         state.view = 'map';
