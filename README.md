@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | Git | 任意近期版本 | 读取提交与克隆仓库 |
 | Python | 3.12 或以上 | 索引、校验、项目工作台。运行时只使用标准库 |
-| Node.js 与 npm | 20.9 或以上（依赖声明的下限，已在 Node.js 24 验证） | TypeScript 编译器、jscpd、SonarJS、Claude Agent SDK |
+| Node.js 与 npm | 20.19 或 22.13 及以上（ESLint 10 的要求，已在 Node.js 24 验证） | TypeScript 编译器、jscpd、SonarJS、Claude Agent SDK |
 | Ollama | 可选，需支持 `--think`、`--hidethinking`、`--nowordwrap`（已在 0.40.6 验证） | 仅命令行 `analyze` 使用 |
 
 服务依赖 `fcntl` 文件锁，支持 macOS 与 Linux。
@@ -56,7 +56,9 @@ open .reader/architecture.html      # Linux 使用 xdg-open
 
 打开 <http://127.0.0.1:4310/architecture-reader/projects/>。`--seed-repo` 是可选项：工作区里还没有这个仓库时，把它加入为一个项目，并立即发布一份物理视图，不需要调用模型。
 
-工作区只有一个项目时，<http://127.0.0.1:4310/architecture-reader/> 直接打开它；有多个项目时进入项目列表。
+工作区只有一个项目时，<http://127.0.0.1:4310/architecture-reader/> 会跳到该项目的地址；有多个项目时进入项目列表。
+
+`--site DIR` 可以在阅读器之外同时托管一个静态站点目录。这些页面与阅读器同源，可以调用阅读器的接口，只应托管你信任的页面。
 
 - **新建项目。** 添加多个 Git 地址或本机仓库的绝对路径，分别选择分支。「保存并克隆」把副本放进 `.reader/projects/<项目 ID>/repos/<仓库 ID>/`。项目记录和发布快照在服务重启后保留。
 - **开始分析。** 服务获取各仓库配置分支的提交，建立 Python、TypeScript 和 JavaScript 的 AST 及静态导入索引，再由模型生成系统架构和目录职责。项目页显示任务进度，整批校验通过后自动展示新的项目图。跨仓关系可以分别查看两端的 Git 提交、文件和行号。
@@ -73,7 +75,7 @@ open .reader/architecture.html      # Linux 使用 xdg-open
 | 自定义模型凭证 | `~/.config/architecture-reader/relay.json`，权限 `0600` |
 | 代码异味扫描用的 Python 环境 | `.reader/scanners/`，见下文安装步骤 |
 
-发布快照会累积保留。确认不再需要后，可以删除 `.reader/projects/<项目 ID>/snapshots/` 下较早的版本。
+每个仓库保留最近的 10 个快照版本，发布新版本时清理更早的，当前发布的版本始终保留。`ARCHREADER_KEEP_SNAPSHOTS` 可以改这个数量，设为 `0` 则全部保留。指向已清理版本的链接不再可用。
 
 ## 模型设置
 
@@ -83,6 +85,8 @@ open .reader/architecture.html      # Linux 使用 xdg-open
 - **自定义中转站。** 填写兼容 Anthropic Messages API 的 Base URL、模型 ID 和密钥。
 
 先点「保存配置」，再点「测试已保存配置」。
+
+单次模型调用默认限时 180 秒，遇到限流、超时或上游暂不可用时默认重试 3 次，每次等待更久。中转站较慢时可以用 `ARCHREADER_MODEL_TIMEOUT`（秒，30 到 3600）和 `ARCHREADER_MODEL_RETRIES`（0 到 10）调整。
 
 选择的中转站会收到分析所需的源码片段。分析私有仓库前，请确认这个中转站可以接收它的代码。浏览器只收到配置状态，不接收密钥。
 
@@ -138,7 +142,7 @@ python3 -m venv .reader/scanners
 | [SonarJS](https://github.com/SonarSource/SonarJS/blob/master/packages/analysis/src/jsts/rules/README.md) | S3776 认知复杂度、S1871 重复分支、S3358 嵌套条件表达式 | 在 JS/TS 源码上用独立的 ESLint 配置运行这三条规则。 |
 | [SonarQube](https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview) | 团队质量规则、issue key、严重度及原始行号 | 从团队已有分析导入，支持 MQR 的 `MAINTAINABILITY` 和标准模式的 `CODE_SMELL`。 |
 
-源码清单识别 29 种语言，C4 的静态导入边目前来自 Python 与 JS/TS。其他语言可以查看源码、规模和异味。扫描在临时目录从 Git blob 解出源码，不执行目标仓库里的构建脚本或 ESLint 配置。每个工具独立记录跳过、失败及未安装状态。
+源码清单识别 29 种语言，C4 的静态导入边目前来自 Python 与 JS/TS。其他语言可以查看源码、规模和异味。扫描在临时目录从 Git blob 解出源码，不执行目标仓库里的构建脚本或 ESLint 配置。每个工具独立记录跳过、失败及未安装状态。Git 可以同时保存仅大小写不同的两个路径，扫描工具却只能看到一种拼写：只扫描先出现的一种，其余计入各工具的跳过原因。
 
 ### 接入团队 SonarQube
 
@@ -186,6 +190,7 @@ C4 包内的对象视图使用发布阶段生成的 `objectIndex`。索引文件
 
 - **导入索引**以能定位到仓库内文件的直接静态导入语句为单位。Python 支持普通包、相对导入和常见的 `src` 布局；TS/JS 支持相对路径、`@/` 别名和工作区清单声明的本地包。类型导入计入源码依赖。运行时调用顺序由 C3 的实现证据解释。解析失败或超出大小限制的文件可在快照面板查看。
 - **城市指标**默认使用 NLOC，即源码非空行数，包含注释。
+- **跳过的目录**：路径中带有 `node_modules`、`vendor`、`dist`、`build`、`test`、`tests`、`mocks`、`migrations` 等目录名的文件不进入索引。提交号旁的快照面板列出按目录名跳过的源码文件数。确属源码的目录可以在运行前用 `ARCHREADER_KEEP_DIRS=目录1,目录2` 保留。
 
 ## 为一个提交准备基线（可选）
 
@@ -193,7 +198,8 @@ C4 包内的对象视图使用发布阶段生成的 `objectIndex`。索引文件
 
 ## 安全与隐私
 
-- 服务只监听 `127.0.0.1`，校验 `Host` 与 `Origin`，写请求需要自定义请求头和 JSON 内容类型。
+- 服务只监听 `127.0.0.1`，校验 `Host`、`Origin` 和浏览器声明的请求来源，本机其他端口上的页面也无法访问；写请求需要自定义请求头和 JSON 内容类型。
+- 页面带内容安全策略，只允许运行页面自身的脚本。仓库内容和模型文字即使被解析成标记，也不能执行脚本、提交表单、改写地址或连接其他来源。
 - 模型的一轮调用在独立临时目录中进行，不加载本机的 Claude Code 配置、插件或 MCP 服务器，也没有任何工具。
 - 模型输出的每条引用都要通过宿主校验：证据 ID 必须来自本轮读取，文件 blob 与行区间必须属于目标提交。
 - Git 调用禁用仓库钩子、子模块和外部协议助手；分支与提交号经过校验。
@@ -205,10 +211,11 @@ C4 包内的对象视图使用发布阶段生成的 `objectIndex`。索引文件
 ```
 reader              启动脚本
 archreader/         Python 包：索引、证据校验、模型交互、项目与作业、本机服务
-web/                前端源文件，发布时内联进单个 HTML
+web/                前端源文件，发布时内联进单个 HTML。reader.js 是状态、路由和装配，
+                    *-view.js 是各个视图
 plugin/             Claude Code 插件：技能、SDK 桥接、命令行控制脚本
 scanners/           扫描工作进程（Lizard、SonarJS）及其依赖清单
-tests/              Python 与 Node 测试
+tests/              Python 与 Node 测试，包括对拼接后页面脚本的检查
 profiles/           可选基线的格式说明；基线本身是本地数据
 ```
 
@@ -233,7 +240,7 @@ node --test tests/*.test.cjs
 
 - 静态导入索引只覆盖 Python 与 JS/TS。Java、Go、Rust 等语言可以查看源码、规模和异味扫描，但没有包级依赖。
 - 界面与模型输出为中文，提示词要求模型使用简体中文。
-- 模型调用有 180 秒的单次超时。中转站较慢或上下文较大时，长任务可能中途失败，可以重试。
+- 模型调用默认限时 180 秒、重试 3 次，都可以通过环境变量调整。
 - 大仓库的 TypeScript 源码会一次性交给一个 Node 进程解析，内存占用较高。
 
 ## 致谢
