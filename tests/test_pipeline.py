@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from unittest.mock import patch
 
+from archreader import index
 from archreader.agent import Explorer, run_analysis
 from archreader.index import ROOT, compiler
 from archreader.object_refs import compile_objects
@@ -522,6 +524,53 @@ class PipelineTest(unittest.TestCase):
             ][0],
             "class Tax:",
         )
+
+    def test_files_dropped_by_directory_name_are_reported_and_can_be_kept(self):
+        for path in (
+            "tests/test_cart.py",
+            "src/shop/build/tools.py",
+            "vendor/lib.js",
+            "docs/notes.md",
+        ):
+            target = self.repo / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text({"py": "x = 1\n", "js": "export {};\n"}.get(path[-2:], "# notes\n"))
+        self.git("add", ".")
+        self.git("commit", "-qm", "add excluded directories")
+        snap = Snapshot(self.repo, "HEAD")
+        facts = compiler(snap, False)
+        self.assertEqual(facts["skippedDirs"], {"tests": 1, "build": 1, "vendor": 1})
+        self.assertNotIn("src/shop/build/tools.py", {row[0] for row in facts["files"]})
+        with (
+            patch.dict(os.environ, {"ARCHREADER_KEEP_DIRS": "build, test"}),
+            patch("archreader.index.SKIP", index.skip_dirs()),
+        ):
+            facts = compiler(snap, False)
+        self.assertEqual(facts["skippedDirs"], {"tests": 1, "vendor": 1})
+        self.assertIn("src/shop/build/tools.py", {row[0] for row in facts["files"]})
+
+    def test_malformed_interpretation_names_the_field_to_fix(self):
+        out = self.repo / "broken.html"
+        base = {"schema": 1, "commit": self.snapshot.commit, "name": "Shop"}
+        for broken, reason in (
+            (base, "数据缺少必需的字段 'evidence'"),
+            ({**base, "evidence": {"cart": "src/shop/cart/cart.py"}}, "数据结构与预期不符"),
+        ):
+            path = self.repo / "broken.json"
+            path.write_text(json.dumps(broken))
+            result = subprocess.run(
+                [
+                    str(ROOT / "reader"), "build", "--repo", str(self.repo),
+                    "--analysis", str(path), "--out", str(out),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
+            self.assertIn("解读文件", result.stderr)
+            self.assertIn(reason, result.stderr)
+            self.assertFalse(out.exists())
 
     def test_reject_invented_source(self):
         def fabricated(prompt):

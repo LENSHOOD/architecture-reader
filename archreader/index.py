@@ -20,21 +20,39 @@ PROFILES = ROOT / "profiles"
 STATE = ROOT / ".reader"
 TS = {".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"}
 LANG = TS | {".py"}
-SKIP = {
-    "node_modules",
-    "vendor",
-    "dist",
-    "build",
-    ".venv",
-    "venv",
-    "__pycache__",
-    "__tests__",
-    "tests",
-    "test",
-    "mocks",
-    "migrations",
-}
+# Directory names left out wherever they appear. They hold dependencies, build output or
+# tests in almost every repository, so a package that legitimately carries one of these
+# names is the exception: ARCHREADER_KEEP_DIRS lists names to keep, for example "build,test".
+DEFAULT_SKIP = frozenset(
+    {
+        "node_modules",
+        "vendor",
+        "dist",
+        "build",
+        ".venv",
+        "venv",
+        "__pycache__",
+        "__tests__",
+        "tests",
+        "test",
+        "mocks",
+        "migrations",
+    }
+)
 NAMED = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+def skip_dirs():
+    """Names of directories excluded anywhere in a path, minus those the reader keeps."""
+    keep = {
+        name.strip()
+        for name in os.environ.get("ARCHREADER_KEEP_DIRS", "").split(",")
+        if name.strip()
+    }
+    return DEFAULT_SKIP - keep
+
+
+SKIP = skip_dirs()
 
 
 def profile():
@@ -82,7 +100,8 @@ def layout_for(tree, baseline=None):
     return layout if all(p in tree for p in layout["markers"]) else None
 
 
-def sources(tree, layout, *, include_other=True):
+def sources(tree, layout, *, include_other=True, skipped=None):
+    """Yield the source files of one layout; ``skipped`` collects files dropped per directory name."""
     for path in sorted(tree):
         parts = PurePosixPath(path).parts
         suffix = PurePosixPath(path).suffix
@@ -119,6 +138,10 @@ def sources(tree, layout, *, include_other=True):
                     "coverage",
                 }.intersection(parts[:-1])
             ):
+                if skipped is not None and language(path):
+                    name = next((p for p in parts[:-1] if p in SKIP), None)
+                    if name:
+                        skipped[name] = skipped.get(name, 0) + 1
                 continue
             if re.search(
                 r"(?:\.(?:d|spec|test)\.[cm]?[jt]sx?$|\.min\.js$|(?:^|/)test_[^/]*\.py$|_test\.py$)",
@@ -248,7 +271,10 @@ def python_index(snapshot, paths, layout, problems, shapes=None):
 def compiler(snapshot, baseline, *, shapes=None):
     baseline_dir = profile()
     layout = layout_for(snapshot.tree, baseline_dir)
-    paths = list(sources(snapshot.tree, layout, include_other=not baseline))
+    skipped = {}
+    paths = list(
+        sources(snapshot.tree, layout, include_other=not baseline, skipped=skipped)
+    )
     problems = {
         p: "超过单文件 AST 上限 3 MiB"
         for p in paths
@@ -371,5 +397,7 @@ def compiler(snapshot, baseline, *, shapes=None):
         "sourceOnly": len(symbols) - sum(ast_counts),
         "metric": metric,
         "issues": problems,
+        # Source files dropped because a directory carries an excluded name, largest first.
+        "skippedDirs": dict(sorted(skipped.items(), key=lambda item: -item[1])),
         "layout": layout["id"] if layout else "generic",
     }

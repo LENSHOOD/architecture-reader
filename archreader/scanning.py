@@ -31,6 +31,40 @@ def digest(value):
     return hashlib.sha256(json_bytes(value)).hexdigest()
 
 
+def unambiguous(paths):
+    """Split paths into those that keep their exact spelling on a case-insensitive volume.
+
+    Git can hold ``Src/a.py`` beside ``src/b.py``, or ``A.py`` beside ``a.py``; one
+    directory on such a volume cannot show both spellings, and the tools report the
+    names they see. A path whose spelling an earlier one already claims is left out of
+    the scan instead of failing it or losing its hits silently.
+
+    Returns ``(kept, dropped)`` where ``dropped`` maps a path to the entry that claimed its name.
+    """
+    claimed = {}  # lowercase directory -> {lowercase entry: (entry, is directory, full name)}
+    kept, dropped = [], {}
+    for path in sorted(paths):
+        parts = PurePosixPath(path).parts
+        directory = claimed_by = ""
+        conflict = None
+        for depth, part in enumerate(parts):
+            is_dir = depth < len(parts) - 1
+            entries = claimed.setdefault(directory.lower(), {})
+            full = f"{claimed_by}/{part}" if claimed_by else part
+            earlier = entries.setdefault(part.lower(), (part, is_dir, full))
+            if earlier[:2] != (part, is_dir):
+                conflict = earlier[2]
+                break
+            if is_dir:
+                directory = f"{directory}/{part}" if directory else part
+                claimed_by = full
+        if conflict:
+            dropped[path] = conflict
+        else:
+            kept.append(path)
+    return kept, dropped
+
+
 def run(command, cwd, paths=None, timeout=600):
     proc = subprocess.run(
         command,
@@ -136,8 +170,17 @@ def run_jscpd(src, paths, tmp):
     }
 
 
+CASE_CLASH = "与另一路径仅大小写不同"
+
+
 def scan(snapshot, facts, progress=lambda _: None, *, cache_dir=None, sonar=None):
     paths = sorted(row[0] for row in facts["files"] if row[2] and language(row[0]))
+    paths, aliased = unambiguous(paths)
+    dropped = {
+        "Lizard": len(aliased),
+        "jscpd": len(aliased),
+        "SonarJS": sum(PurePosixPath(p).suffix in TS for p in aliased),
+    }
     installed = versions()
     # Invalidate on rules, parser dependencies, scope, merge policy or imported report changes.
     inputs = [
@@ -172,9 +215,12 @@ def scan(snapshot, facts, progress=lambda _: None, *, cache_dir=None, sonar=None
             if not target.is_relative_to(src) or ".." in PurePosixPath(path).parts:
                 raise ReaderError("扫描路径超出 Git 源码目录")
             target.parent.mkdir(parents=True, exist_ok=True)
-            # Exclusive creation also detects case aliases on case-insensitive volumes.
-            with target.open("xb") as file:
-                file.write(raw)
+            try:
+                # Exclusive creation is the last line of defence against case aliases.
+                with target.open("xb") as file:
+                    file.write(raw)
+            except FileExistsError as exc:
+                raise ReaderError("扫描路径在文件系统上重名：" + path) from exc
             limits[path] = len(raw.decode("utf-8-sig", errors="replace").splitlines())
         for tool, runner, eligible in (
             ("Lizard", run_lizard, paths),
@@ -196,6 +242,8 @@ def scan(snapshot, facts, progress=lambda _: None, *, cache_dir=None, sonar=None
                 "status": "ok",
             }
             engines.append(info)
+            if dropped[tool]:
+                info["skipped"] = {CASE_CLASH: dropped[tool]}
             if not eligible:
                 info.update(
                     status="not-applicable", detail="本仓库未选入该工具适用的源码"
@@ -216,10 +264,14 @@ def scan(snapshot, facts, progress=lambda _: None, *, cache_dir=None, sonar=None
                     languages=result.get(
                         "languages", dict(Counter(language(p) for p in checked))
                     ),
-                    skipped=result.get(
-                        "skippedCounts",
-                        dict(Counter(result.get("skipped", {}).values())),
-                    ),
+                    skipped={
+                        # The tool's own reasons add to the paths left out before it ran.
+                        **info["skipped"],
+                        **result.get(
+                            "skippedCounts",
+                            dict(Counter(result.get("skipped", {}).values())),
+                        ),
+                    },
                 )
                 for hit in result["hits"]:
                     if not valid_sites(hit["sites"], limits):

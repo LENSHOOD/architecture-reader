@@ -1612,10 +1612,13 @@
         })
         .join('');
       const issues = Object.entries(snapshot.issues);
+      // Source files left out because a directory carries an excluded name. They are easy to
+      // miss in a repository that keeps real code in a directory called build or test.
+      const skipped = Object.entries(snapshot.skippedDirs || {});
       paintSource(
         '当前分析快照',
         `架构阅读器 ${snapshot.readerVersion}`,
-        `<p>${escape(repoName)} · Git <code>${escape(commit)}</code></p><p>Python ${number(snapshot.indexed)} 个文件，TypeScript / JavaScript ${number(snapshot.frontendIndexed)} 个文件。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件仅提供源码、规模与扫描证据。` : ''}解析到 ${number(snapshot.statements.length)} 处直接导入。</p><p>${Object.keys(p.floors).length} 个目录有职责解读，${Object.keys(evidence).length} 条证据已定位到 Git blob。</p><p>城市指标 ${metric} · ${metric === 'RLOC' ? '此提交的 CodeCharta 导出' : '非空源码行，包含注释'}</p>${runs ? `<h3>模型分析记录</h3>${runs}` : ''}${issues.length ? `<details><summary>跳过的文件 · ${issues.length}</summary>${issues.map(([path, reason]) => `<p>${escape(path)} · ${escape(reason)}</p>`).join('')}</details>` : ''}`,
+        `<p>${escape(repoName)} · Git <code>${escape(commit)}</code></p><p>Python ${number(snapshot.indexed)} 个文件，TypeScript / JavaScript ${number(snapshot.frontendIndexed)} 个文件。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件仅提供源码、规模与扫描证据。` : ''}解析到 ${number(snapshot.statements.length)} 处直接导入。</p><p>${Object.keys(p.floors).length} 个目录有职责解读，${Object.keys(evidence).length} 条证据已定位到 Git blob。</p><p>城市指标 ${metric} · ${metric === 'RLOC' ? '此提交的 CodeCharta 导出' : '非空源码行，包含注释'}</p>${runs ? `<h3>模型分析记录</h3>${runs}` : ''}${skipped.length ? `<details open><summary>按目录名跳过的源码文件 · ${number(skipped.reduce((sum, [, count]) => sum + count, 0))}</summary><p>${skipped.map(([name, count]) => `<code>${escape(name)}</code> · ${number(count)}`).join('　')}</p><p>这些目录名在任意深度都被排除，因为它们通常放依赖、构建产物或测试。确属源码的目录可以在运行阅读器前设置 <code>ARCHREADER_KEEP_DIRS=目录1,目录2</code> 保留。</p></details>` : ''}${issues.length ? `<details><summary>跳过的文件 · ${issues.length}</summary>${issues.map(([path, reason]) => `<p>${escape(path)} · ${escape(reason)}</p>`).join('')}</details>` : ''}`,
         [],
       );
       return;

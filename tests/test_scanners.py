@@ -14,7 +14,7 @@ from archreader.index import compiler
 from archreader.projects import Projects
 from archreader.publication import initial, materialize
 from archreader.scan_merge import group_signals
-from archreader.scanning import scan, versions
+from archreader.scanning import CASE_CLASH, scan, unambiguous, versions
 from archreader.smell_catalog import build_catalog
 from archreader.smells import review
 from archreader.sonar_import import fetch_report, report_signals
@@ -49,6 +49,73 @@ def sonar_report(snap):
             }
         ],
     }
+
+
+class Tree:
+    """The parts of a Git snapshot the scanner reads, for trees a checkout cannot hold."""
+
+    commit = "f" * 40
+
+    def __init__(self, blobs):
+        self.blobs = {path: raw.encode() for path, raw in blobs.items()}
+        self.tree = {
+            path: (str(index) * 40, len(raw))
+            for index, (path, raw) in enumerate(self.blobs.items())
+        }
+
+    def contents(self, paths):
+        return [(path, self.blobs[path]) for path in paths]
+
+
+def branches(name):
+    body = "".join(f"  if (x == {i}) return {i + 9};\n" for i in range(22))
+    return f"export function {name}(x) {{\n{body}  return 0;\n}}\n"
+
+
+class ScanPathsTest(unittest.TestCase):
+    """Case aliases: one spelling is scanned, the other is reported rather than failing."""
+
+    def test_a_spelling_claimed_by_an_earlier_path_is_left_out(self):
+        self.assertEqual(
+            unambiguous(["Src/a.py", "src/b.py", "main.py"]),
+            (["Src/a.py", "main.py"], {"src/b.py": "Src"}),
+        )
+        self.assertEqual(unambiguous(["a.py", "A.py"]), (["A.py"], {"a.py": "A.py"}))
+        self.assertEqual(unambiguous(["X/y.py", "x"]), (["X/y.py"], {"x": "X"}))
+        self.assertEqual(
+            unambiguous(["pkg/Src/a.py", "pkg/src/b.py", "other/src/c.py"]),
+            (["other/src/c.py", "pkg/Src/a.py"], {"pkg/src/b.py": "pkg/Src"}),
+        )
+        plain = ["a/b.py", "a/c.py", "d/e.py", "Tests/f.py"]
+        self.assertEqual(unambiguous(plain), (["Tests/f.py", "a/b.py", "a/c.py", "d/e.py"], {}))
+
+    def test_scan_reports_the_dropped_path_and_keeps_the_hits_of_the_rest(self):
+        if not versions()["SonarJS"]:
+            self.skipTest("安装 README 中的本地扫描器后运行")
+        tree = Tree({"Src/choose.ts": branches("choose"), "src/other.ts": branches("other")})
+        facts = {"files": [[path, 30, "pkg", []] for path in tree.tree]}
+        offline = {"Lizard": None, "jscpd": None, "SonarJS": "fixture"}
+        with patch("archreader.scanning.versions", return_value=offline):
+            bundle = scan(tree, facts)
+        engines = {engine["tool"]: engine for engine in bundle["engines"]}
+        self.assertEqual(engines["Lizard"]["skipped"], {CASE_CLASH: 1})
+        self.assertEqual(engines["SonarJS"]["skipped"], {CASE_CLASH: 1})
+        self.assertEqual(bundle["languages"], {"TypeScript": 1})
+        self.assertEqual(
+            [(hit["sites"][0]["path"], hit["rule"]) for hit in bundle["hits"]],
+            [("Src/choose.ts", "S3776")],
+        )
+        self.assertNotIn("invalid", engines["SonarJS"])
+
+    def test_a_single_cased_tree_is_untouched(self):
+        tree = Tree({"src/a.ts": branches("a"), "lib/b.ts": branches("b")})
+        facts = {"files": [[path, 30, "pkg", []] for path in tree.tree]}
+        offline = {"Lizard": None, "jscpd": None, "SonarJS": "fixture"}
+        with patch("archreader.scanning.versions", return_value=offline):
+            bundle = scan(tree, facts)
+        self.assertEqual(bundle["languages"], {"TypeScript": 2})
+        self.assertEqual(len(bundle["hits"]), 2)
+        self.assertTrue(all(not engine["skipped"] for engine in bundle["engines"]))
 
 
 class ScannerTest(unittest.TestCase):
