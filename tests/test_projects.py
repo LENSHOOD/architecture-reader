@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import tempfile
 import threading
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from archreader.projects import Projects
 from archreader.relay import ModelError, Relay
-from archreader.store import ReaderError, saved
+from archreader.store import ReaderError, atomic, json_bytes, saved
 
 
 def run_git(repo, *args):
@@ -499,6 +500,61 @@ class ProjectFlow(unittest.TestCase):
             self.app.start(pid, "smells-all", rid, expected=final["version"])
             self.assertEqual(self.wait(pid)["state"], "done")
             self.assertEqual(self.app.publication(pid), after)
+
+    def test_each_release_keeps_a_bounded_history_of_snapshots(self):
+        pid = self.make()
+        with patch.dict(os.environ, {"ARCHREADER_KEEP_SNAPSHOTS": "2"}):
+            self.app.start(pid, "project")
+            self.assertEqual(self.wait(pid)["state"], "done")
+            first = self.app.publication(pid)
+            rid, other = [repo["id"] for repo in self.app.conf(pid)["repos"]]
+            history = self.app.home(pid) / "snapshots" / rid
+
+            def versions():
+                return sorted(folder.name for folder in history.iterdir())
+
+            self.assertEqual(len(versions()), 1)
+            for _ in range(2):
+                self.app.start(pid, "room", rid, "app")
+                self.assertEqual(self.wait(pid)["state"], "done")
+            latest = self.app.publication(pid)
+            self.assertEqual(len(versions()), 2)
+            self.assertIn(latest["repos"][rid]["version"], versions())
+            self.assertNotIn(first["repos"][rid]["version"], versions())
+            # The repository the job did not touch keeps its own version.
+            self.assertEqual(latest["repos"][other], first["repos"][other])
+
+    def test_prune_keeps_the_published_version_and_clears_interrupted_work(self):
+        pid = self.make()
+        rid = self.app.conf(pid)["repos"][0]["id"]
+        history = self.app.home(pid) / "snapshots" / rid
+        stamps = {}
+        for index in range(5):
+            version = f"{index:032x}"
+            folder = history / version
+            folder.mkdir(parents=True)
+            (folder / "payload.json").write_text("{}")
+            os.utime(folder / "payload.json", (1000 + index, 1000 + index))
+            stamps[version] = index
+        leftover = history / ("f" * 32)
+        leftover.mkdir()
+        (history / "notes.txt").write_text("not a version")
+        # Zero keeps every version; a folder that never became one is still cleared.
+        self.assertEqual(self.app.prune(pid, rid, keep=0), ["f" * 32])
+        self.assertEqual(len(list(history.iterdir())), 6)
+        # The publication names the oldest version, which must survive any setting.
+        atomic(
+            self.app.home(pid) / "published.json",
+            json.dumps({"id": "p", "repos": {rid: {"version": "0" * 32}}, "summary": "", "edges": []}).encode(),
+        )
+        self.assertEqual(self.app.prune(pid, rid, keep=3), [f"{1:032x}"])
+        self.assertEqual(
+            sorted(folder.name for folder in history.iterdir()),
+            sorted([f"{index:032x}" for index in (0, 2, 3, 4)] + ["notes.txt"]),
+        )
+        self.assertTrue((history / "notes.txt").is_file())
+        with self.assertRaisesRegex(ReaderError, "仓库 ID"):
+            self.app.prune(pid, "../elsewhere")
 
     def test_seed_publishes_physical_facts_without_a_model_and_runs_once(self):
         def unexpected(cfg, prompt):

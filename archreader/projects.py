@@ -37,6 +37,17 @@ def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+VERSION = re.compile(r"[a-f0-9]{32}")
+
+
+def snapshot_retention():
+    """Snapshot versions kept per repository: ``ARCHREADER_KEEP_SNAPSHOTS``, 0 keeps every one."""
+    try:
+        return max(0, min(1000, int(os.environ.get("ARCHREADER_KEEP_SNAPSHOTS", 10))))
+    except ValueError:
+        return 10
+
+
 def slug(label):
     return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:48] or "project"
 
@@ -327,6 +338,7 @@ class Projects:
         except Exception:
             shutil.rmtree(home, ignore_errors=True)
             raise
+        self.prune(pid, spec["id"])
 
     def stage(self, pid, spec, doc, payload, *, catalog=None, previous_folder=None):
         rid = spec["id"]
@@ -398,6 +410,45 @@ class Projects:
         folder = self.home(pid) / "snapshots" / rid / version
         require((folder / "payload.json").is_file(), "未找到已构建的快照")
         return folder
+
+    def prune(self, pid, rid, keep=None):
+        """Remove the oldest snapshot versions of one repository.
+
+        Every publication adds a folder holding a page and an object index, so a
+        repository analysed regularly would grow without bound. The newest ``keep``
+        versions stay and the published one always among them; a link to a removed
+        version no longer opens. Folders without a payload are what an interrupted
+        job left behind. Returns the names of the removed versions.
+        """
+        keep = snapshot_retention() if keep is None else keep
+        require(
+            isinstance(rid, str) and re.fullmatch(r"[a-z0-9-]{1,80}", rid),
+            "无效仓库 ID",
+        )
+        complete, partial = [], []
+        for folder in (self.home(pid) / "snapshots" / rid).glob("*/"):
+            if not folder.is_dir() or not VERSION.fullmatch(folder.name):
+                continue
+            payload = folder / "payload.json"
+            try:
+                if payload.is_file():
+                    complete.append((payload.stat().st_mtime_ns, folder))
+                else:
+                    partial.append(folder)
+            except OSError:
+                continue  # Another job or request is already removing this folder.
+        ordered = [
+            folder
+            for _, folder in sorted(complete, key=lambda item: item[0], reverse=True)
+        ]
+        published = self.publication(pid)["repos"].get(rid, {}).get("version")
+        removed = []
+        for folder in partial + (ordered[keep:] if keep else []):
+            if folder.name == published:
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+            removed.append(folder.name)
+        return removed
 
     def candidate_file(self, pid, rid, version):
         """Older snapshots derive this read-only index once from their original inputs."""
@@ -812,6 +863,9 @@ class Projects:
             atomic(home / "published.json", json_bytes(release))
             if journal is not None:
                 shutil.rmtree(journal.directory, ignore_errors=True)
+            # The release makes the versions behind it history; keep a bounded amount of it.
+            for key in records:
+                self.prune(pid, key)
             progress(
                 "整仓候选已全部复核，结果已发布。"
                 if kind == "smells-all"
