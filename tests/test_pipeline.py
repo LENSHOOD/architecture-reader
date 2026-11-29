@@ -261,18 +261,31 @@ class PipelineTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
-        def fetch(path):
+        def fetch(path, headers=None):
             connection = http.client.HTTPConnection("127.0.0.1", server.server_port)
-            connection.request("GET", path)
+            connection.request("GET", path, headers=headers or {})
             response = connection.getresponse()
             result = response.status, response.getheader("Location"), response.read()
             connection.close()
             return result
 
-        status, _, body = fetch("/architecture-reader/")
+        # The root leads to the only project's own address, where the page's relative
+        # links (the object index among them) resolve under its repository folder.
+        self.assertEqual(
+            fetch("/architecture-reader/")[:2], (302, "/architecture-reader/p/demo/shop/")
+        )
+        self.assertEqual(
+            fetch("/architecture-reader/index.html")[:2],
+            (302, "/architecture-reader/p/demo/shop/"),
+        )
+        status, _, body = fetch("/architecture-reader/p/demo/shop/")
         self.assertEqual(status, 200)
-        self.assertIn(b'"objectIndexUrl"', body)
-        self.assertEqual(fetch("/architecture-reader/index.html")[0], 200)
+        self.assertIn(b'"objectIndexUrl":"object-index-v1.json?v=', body)
+        version = app.publication("demo")["repos"]["shop"]["version"]
+        self.assertEqual(
+            fetch(f"/architecture-reader/p/demo/shop/object-index-v1.json?v={version}")[0],
+            200,
+        )
         # Without --site the origin exposes the reader's routes only, never local files.
         self.assertEqual(fetch("/index.html")[0], 404)
         self.assertEqual(
@@ -283,6 +296,51 @@ class PipelineTest(unittest.TestCase):
             fetch("/architecture-reader/")[:2], (302, "/architecture-reader/projects/")
         )
         self.assertEqual(fetch("/architecture-reader/p/other/extra/")[0], 200)
+        # A browser's statement of where a request started: another origin, even another
+        # local port under the same site, is refused; the reader's own pages are not.
+        for site, expected in (
+            ("cross-site", 403),
+            ("same-site", 403),
+            ("same-origin", 200),
+            ("none", 200),
+        ):
+            self.assertEqual(
+                fetch("/architecture-reader/api/projects", {"Sec-Fetch-Site": site})[0],
+                expected,
+                site,
+            )
+
+    def test_pages_admit_no_script_but_their_own(self):
+        import base64
+        import hashlib
+        import re
+        from html import unescape
+
+        from archreader.server import projects_page
+
+        def policy_and_script(page):
+            text = page.decode()
+            policy = re.search(r'Content-Security-Policy" content="([^"]*)"', text)[1]
+            (script,) = re.findall(r"<script>(.*?)</script>", text, re.S)
+            return unescape(policy), script
+
+        out = Path(self.tmp.name) / "csp.html"
+        publish(materialize(self.snapshot, self.facts, self.doc), out)
+        for page in (out.read_bytes(), projects_page()):
+            policy, script = policy_and_script(page)
+            digest = base64.b64encode(hashlib.sha256(script.encode()).digest())
+            self.assertIn(f"script-src 'sha256-{digest.decode()}'", policy)
+            self.assertNotIn("unsafe-inline", policy.split("style-src")[0])
+            for directive in (
+                "default-src 'none'",
+                "connect-src 'self'",
+                "base-uri 'none'",
+                "form-action 'none'",
+                "object-src 'none'",
+            ):
+                self.assertIn(directive, policy)
+            self.assertNotIn(b"@@POLICY@@", page)
+            self.assertNotIn(b"@@", page)
 
     def test_object_index_binds_python_and_typescript_objects(self):
         for path, text in {

@@ -1,5 +1,6 @@
 """Validate interpretations separately from physical facts, then publish atomically."""
 
+import base64
 import html
 import math
 import re
@@ -350,6 +351,28 @@ def materialize(snapshot, facts, analysis):
     }
 
 
+def content_policy(script):
+    """The content security policy of a page whose only executable script is ``script``.
+
+    Paths, symbol names, source lines and model wording reach the page as text. Should
+    any of them ever be parsed as markup, nothing in it can run: no inline or injected
+    script (the page's own is admitted by the hash of its text), no plugin, no form
+    target, no base URL, and no connection to another origin.
+    """
+    digest = base64.b64encode(sha256(script.encode("utf8")).digest()).decode("ascii")
+    return (
+        "default-src 'none'; "
+        f"script-src 'sha256-{digest}'; "
+        "style-src 'unsafe-inline'; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "font-src 'self'; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
+        "object-src 'none'"
+    )
+
+
 def prepare_published_payload(payload, output):
     """Store managed object indexes beside a snapshot and return its HTML payload.
 
@@ -435,6 +458,8 @@ def publish(payload, output):
     shell = shell.replace("@@NAME@@", html.escape(published["name"])).replace(
         "@@COMMIT@@", published["commit"][:8]
     )
+    # The hash covers exactly the text between the script tags.
+    shell = shell.replace("@@POLICY@@", html.escape(content_policy(js)))
     atomic(
         output,
         shell.encode().replace(

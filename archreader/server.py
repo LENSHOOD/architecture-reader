@@ -1,6 +1,7 @@
 """Loopback project service. Only published snapshots and an optional static site are web-accessible."""
 
 import argparse
+import html
 import json
 import re
 import sys
@@ -10,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .index import ROOT, STATE, projects_root
 from .projects import Projects
-from .publication import publish, require
+from .publication import content_policy, publish, require
 from .relay import ModelError
 from .store import ReaderError, json_bytes, saved
 from .traces import JobTrace
@@ -27,9 +28,11 @@ def projects_page():
         "PANELS": ["assistant.html"],
         "SCRIPT": ["chat-stream.js", "assistant.js", "projects.js"],
     }.items():
-        shell = shell.replace(
-            f"@@{marker}@@", "\n".join((WEB / name).read_text() for name in filenames)
-        )
+        text = "\n".join((WEB / name).read_text() for name in filenames)
+        shell = shell.replace(f"@@{marker}@@", text)
+        if marker == "SCRIPT":
+            # The hash covers exactly the text between the script tags.
+            shell = shell.replace("@@POLICY@@", html.escape(content_policy(text)))
     return shell.encode()
 
 
@@ -77,8 +80,14 @@ class Handler(SimpleHTTPRequestHandler):
         port = self.server.server_port
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         host = self.headers.get("Host")
-        if host not in hosts or (
-            self.headers.get("Origin") and self.headers["Origin"] != "http://" + host
+        # A browser states where each request was initiated. A page on another origin, even
+        # one on another local port, must not reach the reader. Clients that are not
+        # browsers do not send the header and are judged by Host and Origin alone.
+        site = self.headers.get("Sec-Fetch-Site")
+        if (
+            host not in hosts
+            or (site and site not in ("same-origin", "none"))
+            or (self.headers.get("Origin") and self.headers["Origin"] != "http://" + host)
         ):
             self.json({"error": "只接受本机同源请求"}, 403)
             return False
@@ -248,12 +257,16 @@ class Handler(SimpleHTTPRequestHandler):
                 pid, rid = m[1], m[2]
                 self.reader(pid, rid, url, head)
             elif path in (BASE, BASE + "index.html"):
-                # The workbench root opens the only project; otherwise the reader chooses one.
+                # The workbench root leads on: to the only project's own address, where the
+                # page's relative links resolve, or to the list when the reader must choose.
                 listed = projects.list()
-                if len(listed) != 1:
-                    self.redirect(BASE + "projects/")
-                    return
-                self.reader(listed[0]["id"], None, url, head)
+                if len(listed) == 1:
+                    repos = projects.publication(listed[0]["id"])["repos"]
+                    if len(repos) == 1:
+                        rid = next(iter(repos))
+                        self.redirect(BASE + f"p/{listed[0]['id']}/{rid}/")
+                        return
+                self.redirect(BASE + "projects/")
             elif path.startswith(API):
                 self.json({"error": "未知请求"}, 404, head=head)
             elif self.site:
@@ -268,14 +281,9 @@ class Handler(SimpleHTTPRequestHandler):
     def reader(self, pid, rid, url, head=False):
         """Serve one published repository snapshot, refreshing its page after a UI change."""
         projects = self.projects
-        pub = projects.publication(pid)
-        rid = rid or next(iter(pub["repos"]), None)
-        if not rid:
-            self.send_bytes(projects_page(), "text/html; charset=utf-8", head=head)
-            return
-        version = (
-            parse_qs(url.query).get("v", [None])[0] or pub["repos"][rid]["version"]
-        )
+        version = parse_qs(url.query).get("v", [None])[0] or projects.publication(
+            pid
+        )["repos"][rid]["version"]
         folder = projects.folder(pid, rid, version)
         file = folder / "index.html"
         if file.stat().st_mtime_ns < max(
