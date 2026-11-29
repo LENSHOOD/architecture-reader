@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const input = [];
 for await (const part of process.stdin) input.push(part);
-const { config, prompt, trace } = JSON.parse(Buffer.concat(input));
+const { config, prompt, trace, abortAfter = 170 } = JSON.parse(
+  Buffer.concat(input),
+);
 const dir = await mkdtemp(join(tmpdir(), 'arch-reader-sdk-'));
 const cwd = join(dir, 'work');
 await mkdir(cwd);
@@ -41,7 +43,7 @@ Object.assign(env, {
 const frame = (data) => process.stdout.write(JSON.stringify(data) + '\n');
 let diagnostic = '';
 const controller = new AbortController();
-const timer = setTimeout(() => controller.abort(), 170_000);
+const timer = setTimeout(() => controller.abort(), abortAfter * 1000);
 try {
   const run = query({
     prompt,

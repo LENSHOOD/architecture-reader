@@ -12,21 +12,47 @@ from .index import ROOT
 from .store import ReaderError, atomic, json_bytes, saved
 
 PROVIDER = "Claude Agent SDK"
+TRANSIENT = ("上游暂不可用", "限流", "超时")
 
 
 class ModelError(RuntimeError):
     pass
 
 
-def retry_transient(run, notify):
+def setting(name, default, low, high):
+    """An integer read from the environment and kept inside ``[low, high]``."""
     try:
-        return run()
-    except ModelError as exc:
-        if not any(flag in str(exc) for flag in ("上游暂不可用", "限流", "超时")):
-            raise
-        notify(str(exc) + " 正在重试本轮请求。")
-        time.sleep(2)
-        return run()
+        value = int(os.environ.get(name, default))
+    except ValueError:
+        value = default
+    return max(low, min(high, value))
+
+
+def model_timeout():
+    """Seconds one model call may take: ``ARCHREADER_MODEL_TIMEOUT``, 30 to 3600."""
+    return setting("ARCHREADER_MODEL_TIMEOUT", 180, 30, 3600)
+
+
+def model_retries():
+    """Further attempts after a relay failure that passes with time: 0 to 10."""
+    return setting("ARCHREADER_MODEL_RETRIES", 3, 0, 10)
+
+
+def retry_transient(run, notify, attempts=None):
+    """Return the result of ``run``, trying again when the relay reports a passing failure.
+
+    Each retry waits longer than the one before, so a long job survives a brief
+    rate limit or restart of the relay without hammering it.
+    """
+    attempts = model_retries() if attempts is None else attempts
+    for attempt in range(attempts + 1):
+        try:
+            return run()
+        except ModelError as exc:
+            if attempt == attempts or not any(flag in str(exc) for flag in TRANSIENT):
+                raise
+            notify(f"{exc} 正在重试本轮请求（第 {attempt + 1} 次，共 {attempts} 次）。")
+            time.sleep(min(2 * 2**attempt, 30))
 
 
 def text(value, limit=200):
@@ -125,6 +151,7 @@ class Relay:
 def invoke(config, prompt, on_item=None):
     if not config.get("secret"):
         raise ModelError("请先在模型设置中配置中转站密钥。")
+    seconds = model_timeout()
     res = {}
     with subprocess.Popen(
         ["node", str(ROOT / "plugin/sdk.mjs")],
@@ -138,12 +165,19 @@ def invoke(config, prompt, on_item=None):
             timed_out.set()
             proc.kill()
 
-        timer = threading.Timer(180, stop)
+        timer = threading.Timer(seconds, stop)
         timer.start()
         try:
             proc.stdin.write(
                 json_bytes(
-                    {"config": config, "prompt": prompt, "trace": on_item is not None}
+                    {
+                        "config": config,
+                        "prompt": prompt,
+                        "trace": on_item is not None,
+                        # The bridge stops first, so it can report a classified failure
+                        # instead of being killed without an answer.
+                        "abortAfter": max(5, seconds - 10),
+                    }
                 )
             )
             proc.stdin.close()
