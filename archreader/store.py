@@ -35,6 +35,19 @@ def saved(path):
     return json.loads(Path(path).read_text(encoding="utf8"))
 
 
+def explain(exc):
+    """A one-line reason its reader can act on, also for errors raised by malformed data.
+
+    ``KeyError`` and ``TypeError`` otherwise surface as a bare field name or an
+    implementation detail when a hand-edited interpretation does not match the schema.
+    """
+    if isinstance(exc, KeyError):
+        return f"数据缺少必需的字段 {exc}。请检查解读文件（analysis.json）的结构。"
+    if isinstance(exc, (TypeError, AttributeError)):
+        return f"数据结构与预期不符（{exc}）。请检查解读文件中的字段类型。"
+    return str(exc)
+
+
 class Snapshot:
     def __init__(self, repo, revision):
         self.repo = Path(repo).resolve()

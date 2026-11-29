@@ -28,6 +28,10 @@ def main():
     args = p.parse_args()
     base = f"http://127.0.0.1:{args.port}/architecture-reader/api/projects"
 
+    # The reader listens on loopback. Its requests must go there directly rather than
+    # through a system or environment proxy, which cannot reach the user's own machine.
+    opener = request.build_opener(request.ProxyHandler({}))
+
     def api(resource="", body=None):
         req = request.Request(
             base + resource,
@@ -35,7 +39,7 @@ def main():
             data=json.dumps(body).encode() if body is not None else None,
         )
         try:
-            with request.urlopen(req, timeout=15) as res:
+            with opener.open(req, timeout=15) as res:
                 return json.load(res)
         except error.HTTPError as exc:
             sys.exit(json.load(exc).get("error", "请求失败"))

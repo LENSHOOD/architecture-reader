@@ -25,7 +25,7 @@ from .publication import (
 )
 from .relay import PROVIDER, ModelError, Relay, invoke, retry_transient, text
 from .smell_catalog import build_catalog
-from .store import ReaderError, Snapshot, atomic, json_bytes, saved
+from .store import ReaderError, Snapshot, atomic, explain, json_bytes, saved
 from .traces import FIELDS, JobTrace, clean, public_item
 
 RUNNING = {"queued", "running"}
@@ -827,7 +827,7 @@ class Projects:
             OSError,
             subprocess.SubprocessError,
         ) as exc:
-            progress(f"{label} · {str(exc)[:400]}", "failed")
+            progress(f"{label} · {explain(exc)[:400]}", "failed")
         except Exception:  # noqa: BLE001 -- persist an actionable job state on unexpected worker failure
             progress(f"{label} · 分析遇到意外错误，请检查本地服务日志。", "failed")
             import traceback

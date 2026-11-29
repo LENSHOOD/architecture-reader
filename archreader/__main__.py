@@ -8,7 +8,7 @@ from . import VERSION
 from .agent import Explorer, run_analysis
 from .index import compiler
 from .publication import load_analysis, materialize, publish
-from .store import ReaderError, Snapshot, atomic, json_bytes
+from .store import ReaderError, Snapshot, atomic, explain, json_bytes
 
 
 def main():
@@ -105,7 +105,8 @@ if __name__ == "__main__":
         ValueError,
         KeyError,
         TypeError,
+        AttributeError,
         OSError,
         subprocess.SubprocessError,
     ) as exc:
-        sys.exit(f"架构阅读器：{exc}")
+        sys.exit(f"架构阅读器：{explain(exc)}")
