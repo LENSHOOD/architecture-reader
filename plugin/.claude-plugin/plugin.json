@@ -1,0 +1,6 @@
+{
+  "name": "arch-reader",
+  "author": {"name":"Architecture Reader"},
+  "version": "1.0.0",
+  "description": "从项目的 Git 快照构建 AST、更新架构解读并核对源码证据。"
+}

@@ -1,0 +1,241 @@
+# 架构阅读器 · Architecture Reader
+
+从一个 Git 提交生成可离线打开的架构阅读器。先在 C1 看系统服务谁，在 C2 看它如何部署，再从 C3 的业务组件进入 C4 的包、文件和具体导入语句。代码城市提供另一条入口，可以选楼栋，也可以用分区和文件列表定位同一个包。
+
+界面、命令行输出和模型解读使用简体中文。
+
+## 特点
+
+- **证据先于解读。** Python AST 与 TypeScript Compiler API 建立静态导入索引。模型的每一条职责判断都要引用宿主提供的证据 ID，并绑定到该提交的 Git blob 与行区间，校验不通过就不会发布。
+- **模型只读。** 模型的一轮调用不带任何工具，源码只能通过宿主的只读查询获得。被分析的仓库内容是待分析的资料，不能指挥模型执行操作。
+- **固定提交。** 每个视图对应一个确切的 Git 提交。源码、证据、扫描记录和模型解读都绑定在它上面，页面上可以逐条核对。
+- **多仓项目。** 一个项目可以包含多个 Git 仓库，跨仓关系的两端都需要源码佐证。
+- **代码异味。** Lizard、jscpd、SonarJS 和已有的 SonarQube 报告汇总为候选，由模型阅读源码后确认或驳回。
+- **只在本机运行。** 服务只监听 `127.0.0.1`，凭证只保存在本机。
+
+## 环境要求
+
+| 组件 | 版本 | 用途 |
+| --- | --- | --- |
+| Git | 任意近期版本 | 读取提交与克隆仓库 |
+| Python | 3.12 或以上 | 索引、校验、项目工作台。运行时只使用标准库 |
+| Node.js 与 npm | 20.9 或以上（依赖声明的下限，已在 Node.js 24 验证） | TypeScript 编译器、jscpd、SonarJS、Claude Agent SDK |
+| Ollama | 可选，需支持 `--think`、`--hidethinking`、`--nowordwrap`（已在 0.40.6 验证） | 仅命令行 `analyze` 使用 |
+
+服务依赖 `fcntl` 文件锁，支持 macOS 与 Linux。
+
+## 安装
+
+```sh
+git clone https://github.com/LENSHOOD/architecture-reader.git
+cd architecture-reader
+npm ci
+./reader --version
+```
+
+不需要全局安装，npm 依赖只放在仓库目录的 `node_modules/`。`reader` 是启动脚本，会自动选择 Python 3.12 及以上的解释器，也可以用 `ARCHREADER_PYTHON` 指定。
+
+## 五分钟看懂一个仓库
+
+```sh
+repo=/path/to/repository
+rev=$(git -C "$repo" rev-parse HEAD)
+./reader build --repo "$repo" --rev "$rev" --out .reader/architecture.html
+open .reader/architecture.html      # Linux 使用 xdg-open
+```
+
+`build` 输出单个 HTML，可以离线阅读或直接分享。此时已经能看物理包依赖和代码城市；还没有语义解读的层级显示「等待 Agent 解读」。
+
+`--repo` 可以是本机仓库的路径，`--rev` 可以取分支、标签或 SHA。
+
+## 项目工作台
+
+```sh
+./reader serve --seed-repo "$repo"
+```
+
+打开 <http://127.0.0.1:4310/architecture-reader/projects/>。`--seed-repo` 是可选项：工作区里还没有这个仓库时，把它加入为一个项目，并立即发布一份物理视图，不需要调用模型。
+
+工作区只有一个项目时，<http://127.0.0.1:4310/architecture-reader/> 直接打开它；有多个项目时进入项目列表。
+
+- **新建项目。** 添加多个 Git 地址或本机仓库的绝对路径，分别选择分支。「保存并克隆」把副本放进 `.reader/projects/<项目 ID>/repos/<仓库 ID>/`。项目记录和发布快照在服务重启后保留。
+- **开始分析。** 服务获取各仓库配置分支的提交，建立 Python、TypeScript 和 JavaScript 的 AST 及静态导入索引，再由模型生成系统架构和目录职责。项目页显示任务进度，整批校验通过后自动展示新的项目图。跨仓关系可以分别查看两端的 Git 提交、文件和行号。
+- **更新架构。** 在仓库页选择整个项目、当前仓库或选中目录，也可以固定在当前提交重新归纳架构拓扑。
+- **架构问答。** 随视图传入组件、包或文件，支持连续追问。每条回答的引用都可以展开，核对它在本轮读取的源码。
+- **代码异味。** 目录热点图、排行和清单共用筛选条件。扫描命中的候选由模型确认或驳回，已确认的发现附带修改影响与重构建议。「复核全部剩余候选」在后台分批进行，中断后可以接续。
+- **Agent 执行记录。** 分析和问答过程中，查看模型已经输出的组件、关系、成员归类，以及宿主执行的查询和校验结果。
+
+### 数据位置
+
+| 内容 | 位置 |
+| --- | --- |
+| 项目、Git 副本、快照、扫描缓存、执行记录 | `.reader/projects/`，可用 `--projects-dir` 或 `ARCHREADER_PROJECTS_DIR` 修改 |
+| 自定义模型凭证 | `~/.config/architecture-reader/relay.json`，权限 `0600` |
+| 代码异味扫描用的 Python 环境 | `.reader/scanners/`，见下文安装步骤 |
+
+发布快照会累积保留。确认不再需要后，可以删除 `.reader/projects/<项目 ID>/snapshots/` 下较早的版本。
+
+## 模型设置
+
+「模型设置」支持两种来源。
+
+- **沿用本机 Claude Code 配置。** 读取 `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN` 或 `ANTHROPIC_API_KEY`，可以为阅读器单独指定模型。
+- **自定义中转站。** 填写兼容 Anthropic Messages API 的 Base URL、模型 ID 和密钥。
+
+先点「保存配置」，再点「测试已保存配置」。
+
+选择的中转站会收到分析所需的源码片段。分析私有仓库前，请确认这个中转站可以接收它的代码。浏览器只收到配置状态，不接收密钥。
+
+## 在 Claude Code 中使用
+
+在另一个终端启动带插件的 Claude Code 会话。
+
+```sh
+claude --plugin-dir ./plugin
+```
+
+- `/arch-reader:status` 列出项目、仓库 ID 和最近一次任务的状态。
+- `/arch-reader:update <项目>` 更新整个项目；加上仓库 ID 或目录可以缩小范围。
+- `/arch-reader:update <项目> <仓库 ID> --smells all` 复核全部剩余的异味候选，中断后重复同一条命令即可接续。
+
+插件与页面共用同一个作业队列、模型配置和源码校验流程。更新会调用模型，因此该命令只由用户发起。
+
+## 用本地模型解读（命令行）
+
+命令行 `analyze` 使用本机 `127.0.0.1:11434` 上的 Ollama。先用 `ollama list` 确认模型名。
+
+```sh
+repo=/path/to/repository
+rev=$(git -C "$repo" rev-parse HEAD)
+./reader analyze --repo "$repo" --rev "$rev" --model qwen3.5:4b-q4_K_M \
+  --system --room . --out .reader/analysis.json
+./reader build --repo "$repo" --rev "$rev" --analysis .reader/analysis.json \
+  --out .reader/architecture.html
+```
+
+`--system` 生成 C1–C3 和有配置依据的交付说明。`--room` 可以重复，`.` 表示仓库根目录。在已有分析上增补目录时，让 `--analysis` 与 `--out` 指向同一份文件：
+
+```sh
+./reader analyze --repo "$repo" --rev "$rev" --model qwen3.5:4b-q4_K_M \
+  --analysis .reader/analysis.json --room src/orders --out .reader/analysis.json
+```
+
+模型可以按符号名或依赖方向检索，再读取源码或部署清单。大目录分批归类，证据不足的成员进入「待复核」。可以直接修订分析 JSON 中的职责、理由与引用。构建时会核对提交、文件 blob、行范围以及组件与包的映射，校验通过后原子替换输出文件。
+
+## 多语言代码异味扫描
+
+工作台的异味扫描需要扫描工具。首次使用时安装：
+
+```sh
+python3 -m venv .reader/scanners
+.reader/scanners/bin/python -m pip install -r scanners/requirements.txt
+```
+
+| 来源 | 送给模型的证据 | 覆盖范围 |
+| --- | --- | --- |
+| [Lizard](https://github.com/terryyin/lizard) | 圈复杂度、有效代码行数与参数计数，含函数和行范围 | Python、JS/TS、Java、Go、C/C++、C#、PHP、Ruby、Swift、Kotlin、Rust 等。不同语言的解析精度有差异。 |
+| [jscpd](https://github.com/kucherenko/jscpd) | 两处重复片段的路径、行范围、token 数 | 多语言分词，本地门槛为至少 70 个 token 和 8 行。 |
+| [SonarJS](https://github.com/SonarSource/SonarJS/blob/master/packages/analysis/src/jsts/rules/README.md) | S3776 认知复杂度、S1871 重复分支、S3358 嵌套条件表达式 | 在 JS/TS 源码上用独立的 ESLint 配置运行这三条规则。 |
+| [SonarQube](https://docs.sonarsource.com/sonarqube-community-build/analyzing-source-code/languages/overview) | 团队质量规则、issue key、严重度及原始行号 | 从团队已有分析导入，支持 MQR 的 `MAINTAINABILITY` 和标准模式的 `CODE_SMELL`。 |
+
+源码清单识别 29 种语言，C4 的静态导入边目前来自 Python 与 JS/TS。其他语言可以查看源码、规模和异味。扫描在临时目录从 Git blob 解出源码，不执行目标仓库里的构建脚本或 ESLint 配置。每个工具独立记录跳过、失败及未安装状态。
+
+### 接入团队 SonarQube
+
+为仓库所在的 SonarQube 实例准备有项目浏览权的 token，放入本机 `SONAR_TOKEN` 环境变量。`--project` 和 `--repo` 使用工作台里的 ID，`--key` 使用 SonarQube 项目 key。主分支可省略 `--branch`。
+
+```sh
+./reader import-sonar --project orders-platform --repo checkout-service \
+  --url https://sonar.example.org --key TEAM_PROJECT --mode mqr
+```
+
+标准模式使用 `--mode standard`。读取接口会在分页前后核对分析 ID 及提交。Token 只用于向指定的 SonarQube 读取报告。
+
+对于已经在 CI 中导出问题的团队，可以用 `--report /path/to/sonar.json` 替代 `--url` 与 `--key`。使用分析任务记录的完整 Git SHA，把所有分页展开为 `issues`，把组件键映射为相对于仓库根目录的路径：
+
+```json
+{
+  "revision": "<CI 分析对应的完整 Git SHA>",
+  "analysis": "<Sonar 分析 ID>", "project": "orders", "version": "<实例版本>",
+  "components": {"orders:src/Order.java": "src/Order.java"},
+  "issues": [{"key": "issue-id", "component": "orders:src/Order.java",
+    "type": "CODE_SMELL", "rule": "java:S3776", "severity": "MAJOR",
+    "message": "Refactor this method to reduce its Cognitive Complexity.",
+    "textRange": {"startLine": 18, "endLine": 18}}]
+}
+```
+
+## 对象关系索引与语义分组
+
+C4 包内的对象视图使用发布阶段生成的 `objectIndex`。索引文件固定绑定一个 Git 提交，`refs` 保存对象到对象的类型标注、方法调用、属性读取和普通引用，`fields` 保存类字段证据。对象图只把类、类型、对象和模块放在画布上，函数与方法附着在对象详情中。
+
+独立 HTML 把对象索引内嵌在页面里。项目工作台发布的快照把索引写入同目录的 `object-index-v1.json`，页面通过带版本参数的相对地址加载。索引缺失或加载失败时，页面回退到文件级导入推断，并在对象概览中显示状态。
+
+对象分组优先使用模型生成的职责分组，没有语义分组的快照按包内物理目录分组。
+
+## 独立核对事实
+
+`query` 直接回答索引里的事实，不经过模型。
+
+```sh
+./reader query --repo "$repo" --rev "$rev" locate OrderService
+./reader query --repo "$repo" --rev "$rev" incoming orders.service
+./reader query --repo "$repo" --rev "$rev" outgoing orders.service
+./reader query --repo "$repo" --rev "$rev" read src/orders/api/routes.py --line 12
+```
+
+- **导入索引**以能定位到仓库内文件的直接静态导入语句为单位。Python 支持普通包、相对导入和常见的 `src` 布局；TS/JS 支持相对路径、`@/` 别名和工作区清单声明的本地包。类型导入计入源码依赖。运行时调用顺序由 C3 的实现证据解释。解析失败或超出大小限制的文件可在快照面板查看。
+- **城市指标**默认使用 NLOC，即源码非空行数，包含注释。
+
+## 为一个提交准备基线（可选）
+
+如果你已经人工复核过某个提交的架构解读，可以把它保存为基线，阅读器在这个提交上直接沿用，不再调用模型。基线属于本地数据，不随仓库发布，格式见 [profiles/README.md](profiles/README.md)。
+
+## 安全与隐私
+
+- 服务只监听 `127.0.0.1`，校验 `Host` 与 `Origin`，写请求需要自定义请求头和 JSON 内容类型。
+- 模型的一轮调用在独立临时目录中进行，不加载本机的 Claude Code 配置、插件或 MCP 服务器，也没有任何工具。
+- 模型输出的每条引用都要通过宿主校验：证据 ID 必须来自本轮读取，文件 blob 与行区间必须属于目标提交。
+- Git 调用禁用仓库钩子、子模块和外部协议助手；分支与提交号经过校验。
+- 扫描工具只拿到从 Git blob 解出的源码副本。
+- 密钥只保存在本机文件中，浏览器和执行记录里都不会出现。
+
+## 目录结构
+
+```
+reader              启动脚本
+archreader/         Python 包：索引、证据校验、模型交互、项目与作业、本机服务
+web/                前端源文件，发布时内联进单个 HTML
+plugin/             Claude Code 插件：技能、SDK 桥接、命令行控制脚本
+scanners/           扫描工作进程（Lizard、SonarJS）及其依赖清单
+tests/              Python 与 Node 测试
+profiles/           可选基线的格式说明；基线本身是本地数据
+```
+
+## 开发与验证
+
+```sh
+python3 -B -m unittest discover -s tests
+node --test tests/*.test.cjs
+```
+
+测试创建临时 Git 仓库，覆盖证据绑定、跨提交保护、包依赖聚合、模型输出校验、多仓发布和长任务接续，不需要模型或网络。
+
+用阅读器分析它自己，可以快速确认整条离线流程：
+
+```sh
+./reader build --repo . --rev HEAD --out .reader/self.html
+```
+
+修改代码前请阅读 [AGENTS.md](AGENTS.md)，其中说明了安装、配置、给用户分析仓库的步骤，以及修改本仓库时需要保持的约束。
+
+## 已知限制
+
+- 静态导入索引只覆盖 Python 与 JS/TS。Java、Go、Rust 等语言可以查看源码、规模和异味扫描，但没有包级依赖。
+- 界面与模型输出为中文，提示词要求模型使用简体中文。
+- 模型调用有 180 秒的单次超时。中转站较慢或上下文较大时，长任务可能中途失败，可以重试。
+- 大仓库的 TypeScript 源码会一次性交给一个 Node 进程解析，内存占用较高。
+
+## 致谢
+
+实现过程中参考了 [CodeBoarding](https://github.com/CodeBoarding/CodeBoarding)、[CodeCharta](https://github.com/MaibornWolff/codecharta)、[LikeC4](https://github.com/likec4/likec4)、[Wirehouse](https://github.com/sardi-dev/wirehouse) 和 [ExplorViz](https://github.com/ExplorViz/deployment) 的思路，依赖平面图的房间、端口与连线导航方式来自 Wirehouse。

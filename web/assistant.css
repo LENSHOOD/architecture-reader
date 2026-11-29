@@ -1,0 +1,295 @@
+.ar-tools {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ar-top,
+.ar-tools a {
+  background: transparent;
+  border: 1px solid #557173;
+  color: #f3faf8;
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ar-top:hover,
+.ar-tools a:hover {
+  background: #315458;
+}
+.ar-top.emph {
+  background: #c2f2dc;
+  color: #133b32;
+  border-color: #c2f2dc;
+}
+.ar-dialog {
+  width: min(520px, 92vw);
+  padding: 0 0 20px;
+}
+.ar-dialog > header {
+  padding: 18px 22px !important;
+}
+.ar-dialog form,
+#ar-proof-body {
+  padding: 16px 22px 0;
+}
+.ar-dialog label,
+.project-form label {
+  display: grid;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 14px;
+}
+.ar-dialog input,
+.ar-dialog select,
+.ar-drawer textarea,
+.project-form input {
+  font: inherit;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #b7c9c8;
+  border-radius: 6px;
+  background: white;
+}
+.ar-dialog input:read-only {
+  background: #f2f5f4;
+  color: #5b6d70;
+}
+.ar-dialog footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.ar-help,
+.ar-feedback {
+  font-size: 13px;
+  margin: 8px 0;
+  color: #536769;
+}
+.ar-feedback:not(:empty) {
+  background: #eff6f2;
+  padding: 8px 10px;
+  border-radius: 5px;
+}
+.ar-review-progress:not(:empty) {
+  margin: 8px 0;
+  font-weight: 600;
+  color: #244742;
+}
+.ar-review-progress:empty { display: none; }
+.ar-error {
+  color: #942f37 !important;
+  background: #fcf0ed !important;
+}
+.ar-secondary,
+.ar-primary {
+  border: 1px solid #b9cac6;
+  border-radius: 6px;
+  background: white;
+  color: #244742;
+  padding: 7px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ar-primary {
+  background: #106d61;
+  color: white;
+  border-color: #106d61;
+}
+.ar-drawer[hidden],
+[hidden] {
+  display: none !important;
+}
+.ar-drawer {
+  position: fixed;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: min(450px, 100vw);
+  z-index: 12;
+  background: #fcfdfb;
+  box-shadow: -8px 0 34px #163d3829;
+  border-left: 1px solid #c5d3ce;
+  display: flex;
+  flex-direction: column;
+}
+.ar-drawer > header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px;
+  background: #173d3f;
+  color: #fff;
+}
+.ar-drawer > header > div {
+  margin-right: auto;
+}
+.ar-drawer h2 {
+  font-size: 21px;
+}
+.ar-drawer header small {
+  color: #a6d1c2;
+  font: 11px var(--mono);
+}
+.ar-x {
+  color: inherit;
+  font-size: 24px;
+}
+.ar-context {
+  padding: 9px 18px;
+  background: #e8f2ed;
+  color: #26594b;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ar-thread {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: 16px;
+}
+.ar-turn,
+.ar-starter {
+  padding: 12px 14px;
+  border: 1px solid #d8e4de;
+  border-radius: 8px;
+  background: white;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+.ar-thread p {
+  white-space: pre-wrap;
+}
+.ar-turn small {
+  color: #506c61;
+  font-weight: 650;
+}
+.ar-user {
+  background: #eaf5ee;
+  margin-left: 25px;
+}
+.ar-answer {
+  margin-right: 10px;
+}
+.ar-starter p {
+  color: #586d64;
+  margin: 8px 0;
+}
+.ar-cite {
+  display: block;
+  text-align: left;
+  word-break: break-all;
+  color: #116f61;
+  font-size: 12px;
+  margin-top: 8px;
+  padding: 4px 7px;
+  background: #eef6f0;
+  border-radius: 4px;
+}
+.ar-drawer form {
+  border-top: 1px solid #d1dfd7;
+  padding: 12px 16px;
+}
+.ar-drawer textarea {
+  resize: vertical;
+  min-height: 65px;
+  max-height: 25vh;
+}
+.ar-drawer form > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #5d6e68;
+}
+.ar-sr {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.ar-log {
+  font-size: 12px;
+  color: #52665e;
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.ar-log:empty {
+  display: none;
+}
+#ar-proof-body pre {
+  overflow: auto;
+  padding: 10px;
+  background: #f1f4f2;
+  font: 12px/1.7 var(--mono);
+}
+#ar-proof-body {
+  overflow-wrap: anywhere;
+}
+.ar-nav-link {
+  color: #2c5d56;
+  text-decoration: none;
+  display: block;
+  padding: 8px 12px;
+}
+.ar-nav-link:hover {
+  text-decoration: underline;
+}
+@media (max-width: 900px) {
+  .mast {
+    height: auto;
+    min-height: 60px;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-block: 9px;
+  }
+  .mast-tools {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ar-tools {
+    gap: 4px;
+  }
+  .ar-top,
+  .ar-tools a {
+    padding: 4px 7px;
+  }
+  .mast .product {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .mast-tools {
+    width: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+  .ar-tools {
+    order: 1;
+  }
+  .ar-drawer {
+    z-index: 20;
+  }
+}
+.ar-dialog.ar-trace {width:min(54rem,94vw);max-height:88vh;}
+.ar-trace[open] {display:flex;flex-direction:column;}
+#ar-trace-status,.ar-trace-row small {color:#526365;font-size:.78rem;}
+#ar-trace-list {overflow:auto;min-height:6rem;max-height:62vh;overscroll-behavior:contain;}
+.ar-trace-row {padding:.65rem .8rem;border-left:3px solid #cbd4d3;margin:.5rem 0;}
+.ar-trace-row p,.ar-trace-row pre {margin:.25rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem;}
+.ar-trace-row[data-kind=model] {background:#f0f7f5;border-color:#26756b;}
+.ar-trace-row[data-kind=retry],.ar-trace-row[data-kind=error] {border-color:#b77833;}
+.ar-trace footer label {display:flex;align-items:center;gap:.45rem;}
+.ar-trace footer input {width:auto;}
+.ar-activity {margin:.65rem 0 .25rem;font-size:.8rem;}
+.ar-activity summary {cursor:pointer;color:#25665a;font-weight:600;}
+.ar-activity ol {margin:.5rem 0 0;padding:0;list-style:none;border-left:2px solid #cbdcd5;max-height:19rem;overflow:auto;overscroll-behavior:contain;}
+.ar-activity li {padding:.35rem .6rem;}
+.ar-activity strong,.ar-activity li span {display:block;white-space:pre-wrap;overflow-wrap:anywhere;}
+.ar-activity li span {color:#536761;}
+.ar-activity [data-kind=check],.ar-activity [data-kind=tool] {background:#eff6f2;}
+.ar-activity [data-kind=retry],.ar-activity [data-kind=tool-error] {background:#fcf2e5;}

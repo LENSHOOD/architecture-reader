@@ -1,0 +1,15 @@
+# Dependencies and caches
+node_modules/
+__pycache__/
+*.pyc
+.ruff_cache/
+.venv/
+
+# Local state: managed projects, Git copies, published snapshots, the scanner
+# environment and scratch output. Never commit this directory.
+.reader/
+
+# A curated baseline is local data about one repository (see profiles/README.md).
+# Only the format description is published.
+profiles/*
+!profiles/README.md
