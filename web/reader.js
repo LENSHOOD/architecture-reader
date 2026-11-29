@@ -232,7 +232,6 @@
   });
   let state = defaults();
   let mount = null;
-  let cityLimit = 35;
   const camera = { angle: 0.55, zoom: 1, panX: 0, panY: 0 };
   function adjacency(pkg, direction) {
     return relations
@@ -316,7 +315,7 @@
       if (state.view === 'deps') return;
       const pkg =
         state.view === 'city'
-          ? selectedFile()?.pkg || cityGroups.get(state.area)?.pkg
+          ? selectedFile()?.pkg || cityView.groups.get(state.area)?.pkg
           : '';
       enterRoom(floorIndex.packagePaths.get(pkg) || suggestedRoom());
       return;
@@ -411,7 +410,7 @@
       state.stage = params.get('stage');
     if (['packages', 'files'].includes(params.get('mode')))
       state.cityMode = params.get('mode');
-    if (cityGroups.has(params.get('area'))) state.area = params.get('area');
+    if (cityView.groups.has(params.get('area'))) state.area = params.get('area');
     const step = Number(params.get('step'));
     if (
       params.has('step') &&
@@ -531,7 +530,7 @@
   }
   function resetCamera() {
     Object.assign(camera, { angle: 0.55, zoom: 1, panX: 0, panY: 0 });
-    cityLimit = 35;
+    cityView.reset();
   }
   function crumb() {
     const items = [button('level', 1, escape(repoName), '')];
@@ -569,470 +568,85 @@
       viewButton('city', '在城市中定位 →'),
     );
   }
-  function sceneStrip() {
-    return `<div class="scene-strip"><div class="section-head"><h2>${escape(scenario.question)}</h2>${button('end-scene', '', '退出场景', 'small-link')}</div><div class="step-nav" aria-label="场景步骤">${scenario.steps.map((x, i) => button('step', i, `${i + 1} ${escape(x.label)}`, state.step === i ? 'active' : '', `aria-pressed="${state.step === i}"`)).join('<span aria-hidden="true">›</span>')}</div></div>`;
-  }
-  function sceneInspector() {
-    const step = scenario.steps[state.step];
-    const branch =
-      scenario.branches[state.branch] || Object.values(scenario.branches)[0] || {};
-    const options = Object.entries(scenario.branches)
-      .map(([id, b]) =>
-        button(
-          'branch',
-          id,
-          escape(b.label),
-          id === state.branch ? 'active' : '',
-          `aria-pressed="${id === state.branch}"`,
-        ),
-      )
-      .join('');
-    return panel(
-      'Agent 场景解读',
-      tag(`步骤 ${state.step + 1} / ${scenario.steps.length}`) +
-        `<h2>${escape(step.title)}</h2>` +
-        (state.step === sceneLast
-          ? `<div class="pair">${options}</div><p class="scenario-note">${escape(branch.result)}</p>`
-          : `<p>${escape(step.description)}</p>`) +
-        proofSection(state.step === sceneLast ? branch.refs || [] : step.refs) +
-        (state.step < sceneLast
-          ? actions(button('step', state.step + 1, '下一步 →', 'primary'))
-          : '') +
-        section(scenario.contextTitle || '相关实现', code(state.pkg) + crossLinks()) +
-        reviewNote(),
-    );
-  }
   function reviewNote() {
     return '<div class="meta-line">证据已定位 · 业务解读待领域复核</div>';
-  }
-  function nodeInspector() {
-    const n = focused();
-    if (!n) {
-      return panel(
-        '当前选择',
-        tag('物理实现') +
-          `<h2>还没有对应的组件解读</h2><p class="filepath">${escape(state.pkg || selectedFile()?.path || '')}</p><p>这个对象可在物理视图中查看。点图中任一组件，可以继续阅读已整理的业务职责。</p>` +
-          crossLinks(),
-      );
-    }
-    const drill = n.drill
-      ? actions(
-          button(
-            'level',
-            n.drill,
-            n.drill === 2 ? '进入容器图 →' : '进入组件图 →',
-            'primary',
-          ),
-        )
-      : '';
-    const related = Object.values(edges).filter(
-      (e) => e.crossLevel && (e.from === state.node || e.to === state.node),
-    );
-    return panel(
-      'Agent 架构解读',
-      tag(n.kind) +
-        `<h2>${escape(n.name)}</h2><p>${escape(n.description)}</p>` +
-        drill +
-        (n.pkg
-          ? actions(button('level', 4, '继续查看包与文件 →', 'primary'))
-          : '') +
-        (scenario && sceneNodes.includes(state.node)
-          ? actions(
-              button(
-                'scenario',
-                '',
-                escape(`阅读${scenario.title || '业务场景'} →`),
-                'primary',
-              ),
-            )
-          : '') +
-        section('职责边界', `<p>${escape(n.boundary)}</p>`) +
-        (related.length
-          ? section(
-              '跨层关联',
-              related
-                .map((e) => {
-                  const other = e.from === state.node ? e.to : e.from;
-                  return (
-                    `<p>${escape(e.description)}</p>` +
-                    actions(
-                      button(
-                        'node',
-                        other,
-                        `C${levelOf(other)} · ${escape(nodes[other].name)} →`,
-                        'outline',
-                      ),
-                    ) +
-                    refs(e.refs)
-                  );
-                })
-                .join(''),
-            )
-          : '') +
-        (n.pkg
-          ? section(
-              '主要实现包',
-              code(n.pkg) + actions(viewButton('city', '在代码城市中定位 →')),
-            )
-          : '') +
-        proofSection(n.refs) +
-        reviewNote(),
-    );
-  }
-  function edgeInspector() {
-    const e = edges[state.edge];
-    return panel(
-      'Agent 关系解读',
-      tag(state.level === 2 ? '容器间连接' : '业务信息流') +
-        `<h2>${escape(e.verb)}</h2><p class="direction">${escape(nodes[e.from].name)} → ${escape(nodes[e.to].name)}</p><p>${escape(e.description)}</p>` +
-        section('成立条件', `<p>${escape(e.condition)}</p>`) +
-        proofSection(e.refs) +
-        (scenario && state.edge === sceneEdge
-          ? actions(
-              button('scenario', '', '沿场景阅读 →', 'primary'),
-              viewButton('deps', '查看导入方向 →'),
-            )
-          : '') +
-        reviewNote(),
-    );
-  }
-  const icons = {
-    gateway: '⇥',
-    system: '◈',
-    user: '◎',
-    models: '✧',
-    git: '⑂',
-    web: '▣',
-    backend: '◈',
-    db: '▤',
-    workspace: '▧',
-    session: '◌',
-    automation: '↻',
-    project: '▧',
-    batch: '▦',
-  };
-  function tiers(active) {
-    const names = ['系统全景', '运行形态', '业务职责', '代码依赖'];
-    const name = names[Math.max(0, Math.min(names.length - 1, active - 1))];
-    return `<div class="drill-context" aria-label="架构下钻"><b>架构下钻</b><span aria-hidden="true">·</span><span>${escape(name)}</span></div>`;
-  }
-  function environmentPicker() {
-    const env = environments[state.env];
-    return `<div class="deployment-picker"><div class="env-row"><b>部署环境</b><div class="seg">${Object.values(
-      environments,
-    )
-      .map((e) =>
-        button(
-          'environment',
-          e.code,
-          escape(e.name),
-          '',
-          `aria-pressed="${e.code === state.env}"`,
-        ),
-      )
-      .join(
-        '',
-      )}</div></div><p><strong>${escape(env.shape)}</strong> · ${escape(env.summary)}</p></div>`;
-  }
-  function deliveryFlow() {
-    const env = environments[state.env];
-    return `<section class="questions"><div class="section-head"><h2>${escape(env.flow)}</h2><span class="scope-label">${state.env === 'local' ? '开发环境' : escape(env.owner || '部署环境')}</span></div><div class="flow-steps">${env.steps.map((s, i) => button('stage', s.id, `<b>${i + 1}　${escape(s.name)}</b><span>${escape(s.brief)}</span>`, 'flow-step', `aria-pressed="${state.stage === s.id}"`)).join('')}</div></section>`;
-  }
-  function stageInspector() {
-    const env = environments[state.env],
-      step = env.steps.find((s) => s.id === state.stage);
-    return panel(
-      'Agent 部署解读',
-      tag(env.name + ' · ' + env.flow) +
-        `<h2>${escape(step.name)}</h2><p>${escape(step.description)}</p>` +
-        proofSection(step.refs) +
-        reviewNote(),
-    );
-  }
-  function deploymentNotes() {
-    const steps = model.delivery || [];
-    if (!steps.length) return '';
-    return `<section class="questions"><div class="section-head"><h2>部署与交付</h2></div><div class="flow-steps">${steps.map((s) => button('proof', s.refs[0], `<b>${escape(s.name)} ↗</b><span>${escape(s.description)}</span>`, 'flow-step')).join('')}</div></section>`;
-  }
-  function drawMap() {
-    const layer = level();
-    const mobile = window.matchMedia('(max-width: 540px)').matches;
-    if (!Object.keys(layer.nodes).length) {
-      header(layer.title, '该提交的这一层等待 Agent 解读。');
-      $('#work').innerHTML =
-        `<div class="panel"><div class="toolbar">${tiers(state.level)}</div><div class="fp-intro">${button('level', 4, '继续查看包与文件 →', 'primary')}</div></div>` +
-        (state.level === 2 ? deploymentNotes() : '');
-      $('#inspector').innerHTML = panel(
-        '快照覆盖',
-        `<div>${number(snapshot.indexed + snapshot.frontendIndexed)} 个文件已有 AST 索引。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件可查阅源码和扫描结果。` : ''}</div>`,
-      );
-      return;
-    }
-    const positions = Object.fromEntries(
-      Object.entries(
-        mobile
-          ? isRemote()
-            ? remote.compact
-            : layer.compact || layer.nodes
-          : layer.nodes,
-      ).map(([id, [x, y]]) => [
-        id,
-        [x, state.style === 'iso' && !mobile ? y + (50 - x) * 0.24 : y],
-      ]),
-    );
-    header(
-      state.level === 2 && hasDeploy ? '容器与部署架构' : layer.title,
-      state.level === 2 && hasDeploy
-        ? '选择环境看运行拓扑，点交付步骤查看该提交的配置与脚本。'
-        : mobile && state.level === 3
-          ? '点选业务组件或关系，查看它的职责、成立条件和源码依据。'
-          : layer.subtitle,
-    );
-    const tier = tiers(state.level);
-    const style = ['flat', 'iso']
-      .map((id, i) =>
-        button(
-          'style',
-          id,
-          ['平面', '等距'][i],
-          '',
-          `aria-pressed="${state.style === id}"`,
-        ),
-      )
-      .join('');
-    const activeEdge =
-      scenario && state.step === sceneEdgeStep ? sceneEdge : state.edge;
-    const cards = Object.entries(positions)
-      .map(([id, [x, y]]) => {
-        const n = nodes[id];
-        return button(
-          'node',
-          id,
-          `<small><span class="shape-icon" aria-hidden="true">${icons[id] || '◇'}</span>${escape(n.tag)}</small><b>${escape(n.name)}</b>`,
-          `node ${state.node === id ? 'active' : ''}`,
-          `style="left:${x}%;top:${y}%" data-tone="${escape(n.tone)}" aria-pressed="${id === state.node}"`,
-        );
-      })
-      .join('');
-    const names = layer.edges
-      .map((id) => {
-        const e = edges[id],
-          [ax, ay] = positions[e.from],
-          [bx, by] = positions[e.to];
-        return button(
-          'edge',
-          id,
-          escape(e.verb),
-          `edge-label ${id === activeEdge ? 'active' : ''}`,
-          `style="left:${(ax + bx) / 2}%;top:${(ay + by) / 2}%" aria-label="${escape(nodes[e.from].name + ' → ' + nodes[e.to].name + '，' + e.verb)}"`,
-        );
-      })
-      .join('');
-    const walk =
-      state.level === 3 && !scenario && layer.edges.length
-        ? `<section class="questions"><div class="section-head"><h2>${escape(layer.walkthrough?.title || '组件怎样协作')}</h2></div><div class="ar-flow-list">${(
-            layer.walkthrough?.edges || layer.edges
-          )
-            .map((id) => {
-              const e = edges[id];
-              return button(
-                'edge',
-                id,
-                `<b>${escape(nodes[e.from].name)} → ${escape(nodes[e.to].name)}</b><span>${escape(e.description)}</span>`,
-                'flow-step',
-                `aria-pressed="${state.edge === id}"`,
-              );
-            })
-            .join('')}</div></section>`
-        : '';
-    const exercises = !scenario
-      ? ''
-      : state.step >= 0
-        ? `<div class="questions"><div class="section-head"><h2>${escape(scenario.steps[sceneLast]?.title || '不同条件下的结果')}</h2></div><div class="outcome-pair">${Object.entries(
-            scenario.branches,
-          )
-            .map(([id, b]) =>
-              button(
-                'branch',
-                id,
-                `<strong>${escape(b.label)}</strong><span>${escape(b.result)}</span><small>查看依据 →</small>`,
-                'outcome',
-                `aria-pressed="${state.step === sceneLast && state.branch === id}"`,
-              ),
-            )
-            .join('')}</div></div>`
-        : `<div class="questions"><div class="section-head"><h2>沿问题阅读</h2></div>${button('scenario', '', `${escape(scenario.question)}<span>场景 →</span>`, 'question')}${button('package', scenePkg, '谁导入这个包，它又导入谁？<span>依赖 →</span>', 'question')}${button('city-root', '', '整仓的有效代码行集中在哪里？<span>规模 →</span>', 'question')}</div>`;
-    $('#work').innerHTML =
-      (state.step >= 0 ? sceneStrip() : '') +
-      `<div class="panel"><div class="toolbar">${tier}<div class="seg" aria-label="图的样式">${style}</div></div>${state.level === 2 && hasDeploy ? environmentPicker() : ''}<div class="board-scroll"><div class="board ${state.style === 'iso' ? 'iso' : ''}" aria-label="${escape(layer.label)}架构图"><canvas aria-hidden="true"></canvas><div class="board-meta">架构下钻 <span>/</span> ${escape(layer.label)}</div>${(layer.zones || []).map((z, i) => `<div class="zone z${i + 1}">${escape(z)}</div>`).join('')}${cards}${names}</div></div><div class="panel-foot"><span><i class="key" style="background:#76aa94"></i>${state.level === 2 ? '运行拓扑 · 箭头指向请求目标' : '业务关系 · 箭头旁标出动作'}</span><span>${Object.keys(layer.nodes).length} 个对象 · ${layer.edges.length} 条关系</span></div></div>` +
-      (state.level === 3 && state.step < 0 && !state.edge && focused()?.pkg
-        ? `<div class="c4-bridge"><span><strong>${escape(focused().name)}</strong>　${code(state.pkg)}</span>${button('level', 4, '继续查看包与文件 →', 'outline')}</div>`
-        : '') +
-      (state.level === 2
-        ? hasDeploy
-          ? deliveryFlow()
-          : deploymentNotes()
-        : walk + exercises);
-    $('#inspector').innerHTML =
-      state.level === 2 && state.stage
-        ? stageInspector()
-        : state.step >= 0
-          ? sceneInspector()
-          : state.edge
-            ? edgeInspector()
-            : nodeInspector();
-    mount = mountConnectors(
-      $('.board'),
-      () =>
-        layer.edges.map((id) => {
-          const edge = edges[id];
-          return {
-            from: $(`.node[data-value="${edge.from}"]`),
-            to: $(`.node[data-value="${edge.to}"]`),
-            selected: id === activeEdge,
-            action: () => dispatch('edge', id),
-          };
-        }),
-      false,
-    );
-  }
-  function mountConnectors(board, getEdges, curved) {
-    const canvas = board.querySelector('canvas'),
-      ctx = canvas.getContext('2d');
-    let paths = [];
-    function paint() {
-      const w = board.clientWidth,
-        h = board.clientHeight;
-      if (!w || !h) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paths = [];
-      const base = board.getBoundingClientRect();
-      function rect(el) {
-        const b = el.getBoundingClientRect();
-        return {
-          x: b.x - base.x + b.width / 2,
-          y: b.y - base.y + b.height / 2,
-          w: b.width,
-          h: b.height,
-        };
-      }
-      if (board.classList.contains('iso')) {
-        for (const el of board.querySelectorAll('.node')) {
-          const r = rect(el),
-            cx = r.x,
-            cy = r.y + r.h * 0.34,
-            sx = r.w * 0.61,
-            sy = r.h * 0.38;
-          const vertices = [
-            [cx - sx, cy],
-            [cx, cy - sy],
-            [cx + sx, cy],
-            [cx, cy + sy],
-          ];
-          const paintPlate = (corners, color) => {
-            ctx.beginPath();
-            corners.forEach(([x, y], i) =>
-              i ? ctx.lineTo(x, y) : ctx.moveTo(x, y),
-            );
-            ctx.closePath();
-            ctx.fillStyle = color;
-            ctx.fill();
-          };
-          paintPlate(
-            [
-              vertices[0],
-              vertices[3],
-              vertices[2],
-              [cx + sx, cy + 6],
-              [cx, cy + sy + 6],
-              [cx - sx, cy + 6],
-            ],
-            '#adc3b6',
-          );
-          paintPlate(
-            vertices,
-            el.classList.contains('active') ? '#c3e4d3' : '#dce7de',
-          );
-        }
-      }
-      for (const edge of getEdges().sort(
-        (a, b) => Number(a.selected) - Number(b.selected),
-      )) {
-        if (!edge.from || !edge.to) continue;
-        const a = rect(edge.from),
-          b = rect(edge.to),
-          dx = b.x - a.x,
-          dy = b.y - a.y,
-          dir = Math.sign(dx) || 1;
-        const inset = (r) =>
-          Math.min(
-            r.w / 2 / Math.max(0.01, Math.abs(dx)),
-            r.h / 2 / Math.max(0.01, Math.abs(dy)),
-          );
-        const x1 = curved ? a.x + (dir * a.w) / 2 : a.x + dx * inset(a),
-          y1 = curved ? a.y : a.y + dy * inset(a);
-        const x2 = curved
-            ? b.x - dir * (b.w / 2 + 2)
-            : b.x - dx * inset(b) - dir * 2,
-          y2 = curved ? b.y : b.y - dy * inset(b);
-        const path = new Path2D();
-        path.moveTo(x1, y1);
-        if (curved) {
-          const mid = (x1 + x2) / 2;
-          path.bezierCurveTo(mid, y1, mid, y2, x2, y2);
-        } else path.lineTo(x2, y2);
-        const color = edge.selected
-          ? '#087866'
-          : curved
-            ? '#9eb6ab'
-            : '#688d80';
-        ctx.lineWidth = edge.selected ? 2.6 : 1.5;
-        ctx.strokeStyle = color;
-        ctx.stroke(path);
-        const angle = curved
-          ? dir > 0
-            ? 0
-            : Math.PI
-          : Math.atan2(y2 - y1, x2 - x1);
-        ctx.beginPath();
-        ctx.moveTo(x2, y2);
-        for (const offset of [-0.48, 0.48])
-          ctx.lineTo(
-            x2 - 7.5 * Math.cos(angle + offset),
-            y2 - 7.5 * Math.sin(angle + offset),
-          );
-        ctx.closePath();
-        ctx.fillStyle = color;
-        ctx.fill();
-        paths.push({ path, action: edge.action });
-      }
-    }
-    board.onclick = (event) => {
-      if (event.target.closest('button')) return;
-      const b = board.getBoundingClientRect(),
-        x = event.clientX - b.left,
-        y = event.clientY - b.top;
-      ctx.save();
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.lineWidth = 11;
-      const found = paths
-        .slice()
-        .reverse()
-        .find(({ path }) => ctx.isPointInStroke(path, x, y));
-      ctx.restore();
-      found?.action();
-    };
-    const ob = new ResizeObserver(paint);
-    ob.observe(board);
-    paint();
-    return { destroy: () => ob.disconnect() };
   }
   function packagePicker() {
     return `<label class="pkg-picker">跳到包 <select id="pkg-picker" class="pkg-select"><option value="__jump" disabled ${state.room && !floorIndex.packageAt.has(state.room) ? 'selected' : ''}>选择代码包…</option><option value="" ${state.room ? '' : 'selected'}>整仓源码</option>${packages.map((p) => `<option value="${escape(p)}" ${floorIndex.packagePaths.get(p) === state.room ? 'selected' : ''}>${escape(p)}</option>`).join('')}</select></label>`;
   }
+  const finder = $('#finder'),
+    source = $('#source');
+  // The views and dialogs below read and call the reader through one context. `state` and
+  // `mount` are accessors because the core replaces them.
+  const ctx = {
+    get state() {
+      return state;
+    },
+    set state(value) {
+      state = value;
+    },
+    get mount() {
+      return mount;
+    },
+    set mount(value) {
+      mount = value;
+    },
+    $,
+    actions,
+    adjacency,
+    button,
+    camera,
+    code,
+    commit,
+    crossLinks,
+    dispatch,
+    edges,
+    environments,
+    escape,
+    evidence,
+    files,
+    finder,
+    focused,
+    hasDeploy,
+    header,
+    isRemote,
+    level,
+    levelOf,
+    metric,
+    metrics,
+    model,
+    nodes,
+    number,
+    ownerOf,
+    packages,
+    panel,
+    proofSection,
+    ranges,
+    refs,
+    remote,
+    repoName,
+    reviewNote,
+    scenario,
+    sceneEdge,
+    sceneEdgeStep,
+    sceneEntry,
+    sceneLast,
+    sceneNodes,
+    scenePkg,
+    section,
+    selectedFile,
+    snapshot,
+    source,
+    tag,
+    total,
+    viewButton,
+  };
+  const sourceView = createSourceView(ctx);
+  const finderView = createFinderView(ctx);
+  const cityView = createCityView(ctx);
+  const curatedView = createCuratedView(ctx);
+  // The diagram calls the curated walkthrough; its context extends the shared one.
+  const mapView = createMapView(Object.assign(Object.create(ctx), curatedView));
   const floorReader = createFloorReader({
     $,
     index: floorIndex,
@@ -1050,500 +664,24 @@
     esc: escape,
     number,
     actions,
-    tiers,
+    tiers: mapView.tiers,
     header,
     dispatch,
-    paintSource,
-    openSymbol,
+    paintSource: sourceView.paintSource,
+    openSymbol: sourceView.openSymbol,
     packagePicker,
     refs,
     refresh: render,
   });
-  // Package footprints and the dependency index share exact package keys. Other paths form directory districts.
-  const cityGroups = new Map();
-  function groupFor(f) {
-    const dirs = f.path.split('/').slice(0, -1);
-    const directory =
-      dirs.slice(0, dirs[1] === 'src' ? 4 : 3).join('/') || '仓库根目录';
-    return f.pkg || 'dir:' + directory;
-  }
-  for (const f of metrics) {
-    const id = groupFor(f);
-    const dirs = f.path.split('/');
-    if (!cityGroups.has(id)) {
-      const label = f.pkg || id.slice(4);
-      const sector =
-        dirs[0] === 'frontend' && dirs[1] === 'src'
-          ? dirs.slice(0, 3).join('/')
-          : dirs.slice(0, Math.min(2, dirs.length - 1)).join('/');
-      cityGroups.set(id, {
-        id,
-        label,
-        pkg: f.pkg,
-        sector,
-        path: f.path,
-        rloc: 0,
-        members: [],
-      });
-    }
-    const group = cityGroups.get(id);
-    group.members.push(f);
-    group.rloc += f.rloc;
-  }
-  let cityFilter = '';
-  function cityFocus() {
-    const area = cityGroups.get(state.area);
-    if (area)
-      return { label: area.label, match: (f) => groupFor(f) === area.id };
-    if (state.pkg)
-      return { label: state.pkg, match: (f) => f.pkg === state.pkg };
-    const n = focused();
-    if (n?.prefix)
-      return { label: n.name, match: (f) => f.path.startsWith(n.prefix) };
-    return null;
-  }
-  function cityLevel() {
-    return state.cityMode === 'auto'
-      ? state.pkg || selectedFile()
-        ? 'files'
-        : 'packages'
-      : state.cityMode;
-  }
-  function cityDeps(pkg) {
-    return pkg ? button('package', pkg, '继续查看包与文件 →', 'primary') : '';
-  }
-  function groupInspector(group) {
-    return panel(
-      group.pkg ? '选中的包' : '选中的目录',
-      tag(group.sector) +
-        `<h2 class="long-id">${escape(group.label)}</h2><div class="metric-big">${number(group.rloc)} <small>${metric}</small></div><p>${number(group.members.length)} 个文件</p>` +
-        actions(
-          cityDeps(group.pkg),
-          button(
-            'city-drill',
-            group.id,
-            group.pkg ? '展开包内文件 →' : '展开目录内文件 →',
-            'outline',
-          ),
-        ) +
-        (group.pkg
-          ? section(
-              '静态依赖',
-              `<p>${adjacency(group.pkg, 'to').length} 个包导入它，它导入 ${adjacency(group.pkg, 'from').length} 个包。</p>`,
-            )
-          : section(
-              '指标覆盖',
-              '<p>此目录提供文件规模和位置。包依赖索引涵盖 Python 与 TypeScript / JavaScript 源码中的静态导入。</p>',
-            )) +
-        (nodes[ownerOf(group.pkg)]
-          ? section(
-              '对应组件',
-              `<p>${escape(nodes[ownerOf(group.pkg)].description)}</p>`,
-            )
-          : ''),
-    );
-  }
-  function fileInspector(file) {
-    const claims = Object.entries(evidence)
-      .filter(([, e]) => e.path === file.path)
-      .map(([id]) => id);
-    const symbolList = file.symbols
-      .map(([name, line], i) =>
-        button('symbol', i, `${code(name)} <small>L${line}</small>`, 'symbol'),
-      )
-      .join('');
-    return panel(
-      '选中的文件',
-      tag(file.pkg || '仓库文件') +
-        `<h2 class="long-id">${escape(file.path.split('/').at(-1))}</h2><p class="filepath">${escape(file.path)}</p><div class="metric-big">${file.rloc === null ? '—' : number(file.rloc)} <small>${metric}</small></div>` +
-        actions(
-          cityDeps(file.pkg),
-          button('clear-file', '', '返回规模概览', 'outline'),
-        ) +
-        (symbolList
-          ? section(
-              `类、方法与函数 · ${file.symbols.length}`,
-              `<div class="symbol-list">${symbolList}</div>`,
-            )
-          : '') +
-        proofSection(claims),
-    );
-  }
-  function overviewInspector(rows, grouped, scopeName, pkg) {
-    return panel(
-      '规模与位置',
-      tag(scopeName) +
-        `<h2>${grouped ? '选择一个包' : '选择一个文件'}</h2><div class="metric-big">${number(total(rows))} <small>${metric}</small></div><p>${number(rows.length)} ${grouped ? '个包或目录' : '个有指标的文件'}</p>` +
-        (pkg ? actions(cityDeps(pkg)) : '') +
-        section(
-          '选取方式',
-          `<p>${grouped ? '点一栋楼或左侧列表选中包，再继续查看包与文件。' : '点建筑、名称标注或文件列表，查看精确行数和所属包。'}</p>`,
-        ),
-    );
-  }
-  let cityEntries = [],
-    cityGrouped = false;
-  function renderCityList() {
-    const query = cityFilter.trim().toLowerCase();
-    const list = cityEntries.filter((item) => {
-      const text = cityGrouped
-        ? `${item.label} ${item.sector} ${nodes[ownerOf(item.pkg)]?.name || ''}`
-        : item.path;
-      return text.toLowerCase().includes(query);
-    });
-    const current = cityGrouped ? state.area || state.pkg : state.file;
-    $('#city-list-count').textContent =
-      `${number(list.length)} ${cityGrouped ? '个分区' : '个文件'}`;
-    const visible = list.slice(0, cityLimit);
-    const locked = list.find((item) => item.id === current);
-    if (locked && !visible.includes(locked)) visible.unshift(locked);
-    const rows = visible
-      .map((item) => {
-        const title = cityGrouped ? item.label : item.path,
-          short = cityGrouped ? title : item.path.split('/').at(-1);
-        const detail = cityGrouped
-          ? `${item.pkg ? '包' : '目录'} · ${number(item.members.length)} 个文件`
-          : `${item.path.slice(0, item.path.lastIndexOf('/'))}`;
-        return button(
-          cityGrouped ? 'city-area' : 'file',
-          item.id,
-          `<span class="city-list-name">${escape(short)}</span><small>${escape(detail)}</small><em>${number(item.rloc)}</em>`,
-          `city-list-item ${item.id === current ? 'active' : ''}`,
-          `aria-pressed="${item.id === current}" title="${escape(title)} · ${number(item.rloc)} ${metric}"`,
-        );
-      })
-      .join('');
-    $('#city-entries').innerHTML =
-      (rows || '<p class="empty">没有匹配项，可尝试缩短关键词。</p>') +
-      (list.length > cityLimit
-        ? button('more-files', '', '显示更多', 'more')
-        : '');
-  }
-  function drawCity() {
-    const grouped = cityLevel() === 'packages',
-      envPrefix = focused()?.prefix || '';
-    const scope = grouped
-      ? envPrefix
-        ? {
-            label: focused().name || envPrefix.replace(/\/$/, ''),
-            match: (f) => f.path.startsWith(envPrefix),
-          }
-        : null
-      : cityFocus();
-    const local = Boolean(scope && state.scope === 'focus');
-    const rows = (grouped ? [...cityGroups.values()] : metrics)
-      .filter((item) => !local || scope.match(item))
-      .sort((a, b) => b.rloc - a.rloc || a.path.localeCompare(b.path));
-    const scopeName = local ? scope.label : '整个 ' + repoName;
-    const pickedGroup = cityGroups.get(state.area || state.pkg);
-    const picked = grouped ? pickedGroup?.id : state.file;
-    cityEntries = rows;
-    cityGrouped = grouped;
-    const selectedFiles =
-      !grouped && scope && !local
-        ? metrics.filter(scope.match).sort((a, b) => b.rloc - a.rloc)
-        : rows;
-    if (!grouped) cityEntries = selectedFiles;
-    header(
-      '代码城市',
-      `${scopeName} · ${number(rows.length)} ${grouped ? '个包或目录' : '个文件'} · ${number(total(rows))} ${metric}`,
-    );
-    const modes = `<div class="seg" aria-label="城市粒度">${button('city-mode', 'packages', '按包选择', '', `aria-pressed="${grouped}"`)}${button('city-mode', 'files', '按文件选择', '', `aria-pressed="${!grouped}"`)}</div>`;
-    const scopes = scope
-      ? `<div class="seg" aria-label="城市范围">${button('scope', 'focus', grouped ? '当前容器' : '聚焦当前选择', '', `aria-pressed="${local}"`)}${button('scope', 'all', '整仓定位', '', `aria-pressed="${!local}"`)}</div>`
-      : '';
-    const controls = [
-      ['out', '−', '缩小'],
-      ['in', '+', '放大'],
-      ['rotate', '↻', '旋转'],
-      ['reset', '⌂', '复位'],
-    ]
-      .map(([id, sym, name]) =>
-        button('camera', id, sym, '', `title="${name}" aria-label="${name}"`),
-      )
-      .join('');
-    const legend =
-      scope && !grouped
-        ? '<span><i class="key" style="background:#318e74"></i>当前范围</span>'
-        : '<span>按源码目录分区</span>';
-    $('#work').innerHTML =
-      `<div class="panel city-panel"><div class="toolbar">${modes}${scopes}</div><div class="city-explorer"><div class="city-browser"><label for="city-filter">${grouped ? '包与目录' : '文件'} <small id="city-list-count"></small></label><input id="city-filter" type="search" autocomplete="off" value="${escape(cityFilter)}" placeholder="${grouped ? '搜索包名或目录' : '搜索文件名或路径'}"><div id="city-entries" class="file-list"></div></div><div class="city-wrap"><canvas aria-label="代码规模图，亦可用旁边的搜索列表选择"></canvas><div class="city-caption">${grouped ? '每栋代表一个包或目录' : '每栋代表一个文件'} · ${grouped ? '楼高为包或目录的总行数' : '楼高为文件行数'}（${metric}）</div><div class="city-tooltip" hidden></div><div class="city-tools">${controls}</div></div></div><div class="panel-foot">${legend}<span>单击锁定 · 拖动平移 · ↻ 旋转</span></div></div>`;
-    if (grouped && pickedGroup) {
-      const strip = document.createElement('div');
-      strip.className = 'city-mobile-choice';
-      strip.innerHTML = `<strong>${escape(pickedGroup.label)}</strong>${cityDeps(pickedGroup.pkg)}${button('city-drill', pickedGroup.id, '展开文件 →', 'outline')}`;
-      $('.city-explorer').before(strip);
-    }
-    renderCityList();
-    $('#inspector').innerHTML =
-      grouped && pickedGroup
-        ? groupInspector(pickedGroup)
-        : !grouped && selectedFile()
-          ? fileInspector(selectedFile())
-          : overviewInspector(
-              rows,
-              grouped,
-              scopeName,
-              (!grouped && (pickedGroup?.pkg || state.pkg)) || '',
-            );
-    mount = FileCity.mount(
-      $('.city-wrap canvas'),
-      rows.slice().sort((a, b) => a.path.localeCompare(b.path)),
-      {
-        grouped,
-        metric,
-        local:
-          !grouped && local && (state.area || state.pkg || rows.length < 80),
-        mark: grouped ? null : scope?.match,
-        file: picked,
-        camera,
-        pick: (id) => dispatch(grouped ? 'city-area' : 'file', id),
-      },
-    );
-  }
-  const finder = $('#finder'),
-    source = $('#source');
-  let sourceRequest = 0;
-  function paintSource(title, type, info, blocks, footer = '', highlight = 0) {
-    $('#source-title').textContent = title;
-    $('#source-kind').textContent = type;
-    const snippets = blocks
-      .map(
-        ([start, lines]) =>
-          `<pre class="src-block">${lines.map((line, i) => `<span class="src-line${start + i === highlight ? ' sm-highlight' : ''}"><i>${start + i}</i>${escape(line)}</span>`).join('')}</pre>`,
-      )
-      .join('');
-    $('#source-body').innerHTML =
-      `<div class="source-info">${info}</div>${snippets}${footer}`;
-    if (!source.open) source.showModal();
-    source.scrollTop = 0;
-  }
-  function openProof(id) {
-    const e = evidence[id];
-    if (!e) return;
-    const kind = id.endsWith('-test')
-      ? '测试定义 · 固定提交'
-      : '源码证据 · 固定提交';
-    paintSource(
-      e.title,
-      kind,
-      `${escape(e.path)}<br>Git ${escape(commit.slice(0, 8))} · L${ranges(e.blocks)} · blob ${escape(e.blob.slice(0, 8))}`,
-      e.blocks, '', id.startsWith('scan-') || id.startsWith('smell-src-') ? e.blocks[0][0] : 0,
-    );
-  }
-  function openSymbol(index, file = selectedFile()) {
-    const symbol = file?.symbols[index];
-    if (!symbol) return;
-    const [name, line, text] = symbol;
-    const blocks = [[line, text.split('\n')]];
-    paintSource(
-      name,
-      (file.path.endsWith('.py') ? 'Python' : 'TypeScript / JavaScript') +
-        ' AST · 符号定位',
-      `${escape(file.path)}<br>Git ${commit.slice(0, 8)} · L${ranges(blocks)}`,
-      blocks,
-    );
-  }
-  function sourceEndpoint(file, line = 1) {
-    const workspace = snapshot.workspace;
-    if (
-      !workspace?.project ||
-      !workspace.repo ||
-      !workspace.version ||
-      location.protocol === 'file:'
-    )
-      return '';
-    const base = location.pathname.includes('/p/')
-      ? location.pathname.split('/p/')[0] + '/'
-      : '/architecture-reader/';
-    const url = new URL(
-      `${base}p/${encodeURIComponent(workspace.project)}/${encodeURIComponent(workspace.repo)}/source`,
-      location.origin,
-    );
-    url.searchParams.set('v', workspace.version);
-    url.searchParams.set('path', file.path);
-    url.searchParams.set('line', String(Math.max(1, line)));
-    return url.href;
-  }
-  function openFileCode(file, line = 1) {
-    if (!file) return;
-    const endpoint = sourceEndpoint(file, line);
-    const request = ++sourceRequest;
-    const language = file.path.endsWith('.py')
-      ? 'Python'
-      : /\.(ts|tsx|js|jsx)$/.test(file.path)
-        ? 'TypeScript / JavaScript'
-        : '源码';
-    if (!endpoint) {
-      const blocks = file.symbols
-        .filter((symbol) => symbol[2])
-        .map((symbol) => [symbol[1], symbol[2].split(/\r?\n/)]);
-      paintSource(
-        file.path.split('/').at(-1),
-        `${language} · 索引摘要`,
-        `${escape(file.path)}<br>Git ${escape(commit.slice(0, 8))}`,
-        blocks,
-        '<p class="source-hint">当前页面提供索引摘要。托管项目页可以读取固定提交的完整文件。</p>',
-        line,
-      );
-      return;
-    }
-    paintSource(
-      file.path.split('/').at(-1),
-      `${language} · 固定提交源码`,
-      `${escape(file.path)}<br>Git ${escape(commit)} · 正在读取…`,
-      [],
-      '<p class="source-hint">正在读取固定提交中的完整文件…</p>',
-    );
-    fetch(endpoint, { cache: 'no-store' })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      })
-      .then((payload) => {
-        if (request !== sourceRequest) return;
-        const range = `${payload.start}–${payload.end} / ${payload.total} 行`;
-        const footer = payload.truncated
-          ? `<p class="source-hint">当前显示文件中包含定位行的 ${range}。</p>`
-          : `<p class="source-hint">共 ${range}。</p>`;
-        paintSource(
-          file.path.split('/').at(-1),
-          `${language} · 固定提交源码`,
-          `${escape(payload.path)}<br>Git ${escape(payload.commit)} · ${escape(range)}`,
-          [[payload.start, payload.lines]],
-          footer,
-          payload.line,
-        );
-      })
-      .catch((error) => {
-        if (request !== sourceRequest) return;
-        paintSource(
-          file.path.split('/').at(-1),
-          `${language} · 读取失败`,
-          `${escape(file.path)}<br>Git ${escape(commit)}`,
-          [],
-          `<p class="source-error">无法读取该提交的源码。${escape(error.message || '')}</p>`,
-        );
-      });
-  }
-  // Search across the semantic names and their aliases, the physical package names and the metric paths.
-  const records = [
-    ...Object.entries(nodes).map(([id, n]) => ({
-      act: 'find-node',
-      value: id,
-      type: n.kind,
-      name: n.name,
-      detail: n.pkg || n.tag,
-      extra: n.aliases || '',
-      rank: 0,
-    })),
-    ...(scenario
-      ? [
-          {
-            act: 'scenario',
-            value: '',
-            type: '场景',
-            name: scenario.question,
-            detail: [scenario.title, ...scenario.steps.map((step) => step.label)]
-              .filter(Boolean)
-              .join(' · '),
-            extra: '',
-            rank: 1,
-          },
-        ]
-      : []),
-    ...packages.map((pkg) => ({
-      act: 'package',
-      value: pkg,
-      type: '包',
-      name: pkg,
-      detail: snapshot.locations[pkg] || '仓库根目录',
-      extra: '',
-      rank: 2,
-    })),
-    ...files.map((f) => ({
-      act: 'find-file',
-      value: f.id,
-      type: '文件',
-      name: f.path.split('/').at(-1),
-      detail: f.path,
-      extra: '',
-      rank: 3,
-    })),
-    ...files.flatMap((f) =>
-      f.symbols.map(([name, line], i) => ({
-        act: 'find-symbol',
-        value: f.id + ':' + i,
-        type: '符号',
-        name,
-        detail: f.path + ' · L' + line,
-        extra: '',
-        rank: 4,
-      })),
-    ),
-  ];
-  for (const r of records)
-    r.search = `${r.name} ${r.detail} ${r.extra}`.toLowerCase();
-  function matches(query) {
-    const q = query.trim().toLowerCase();
-    if (!q && !scenario) return records.slice(0, 6);
-    if (!q) {
-      // Offer the way in: the system, the scenario and where the scenario starts in the code.
-      const entry = nodes[sceneEntry];
-      const lead = (entry?.refs || []).map((ref) => evidence[ref]?.path).find(Boolean);
-      return [
-        records.find((r) => r.value === 'system'),
-        records.find((r) => r.act === 'find-node' && r.value === sceneEntry),
-        records.find((r) => r.act === 'scenario'),
-        records.find((r) => r.act === 'package' && r.value === entry?.pkg),
-        records.find((r) => r.act === 'find-file' && r.detail === lead),
-      ].filter(Boolean);
-    }
-    const parts = q.split(/\s+/);
-    return records
-      .filter((r) => parts.every((p) => r.search.includes(p)))
-      .sort((a, b) => {
-        const score = (r) =>
-          r.name.toLowerCase() === q
-            ? -10
-            : r.extra.toLowerCase().includes(q) && r.rank === 0
-              ? -6
-              : r.rank;
-        return score(a) - score(b);
-      })
-      .slice(0, 40);
-  }
-  function findResults() {
-    const rows = matches($('#query').value);
-    $('#results').innerHTML = rows.length
-      ? rows
-          .map((r) =>
-            button(
-              r.act,
-              r.value,
-              `<span class="rtype">${escape(r.type)}</span><span><b>${escape(r.name)}</b><small>${escape(r.detail)}</small></span>`,
-              '',
-            ),
-          )
-          .join('')
-      : '<p class="empty">没有匹配结果。可以试试包名的一部分或文件名。</p>';
-  }
-  function openFinder() {
-    if (source.open || finder.open) return;
-    $('#query').value = '';
-    findResults();
-    finder.showModal();
-    $('#query').focus();
-  }
   const smellView = createSmellView(snapshot, {
-    $, escape, number, button, header, panel, section, paintSource,
+    $, escape, number, button, header, panel, section, paintSource: sourceView.paintSource,
     current: () => state, refresh: render, replaceRoute: () => saveRoute(true), canEnterRoom: (room) => floorIndex.tree.has(room),
   });
   const assistant = ArchitectureAgent.setup(() => {
     if (state.view === 'smells') {
       return { ...snapshot.workspace, reviewRemaining: smellView.remaining, selection: smellView.context(state) };
     }
-    const group = state.view === 'city' ? cityGroups.get(state.area) : null;
+    const group = state.view === 'city' ? cityView.groups.get(state.area) : null;
     const file = selectedFile();
     const pkg = file?.pkg || group?.pkg || state.pkg || focused()?.pkg || '';
     const room =
@@ -1592,9 +730,9 @@
       if (on) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     }
-    if (state.view === 'map') drawMap();
+    if (state.view === 'map') mapView.draw();
     if (state.view === 'deps') mount = floorReader.draw(state);
-    if (state.view === 'city') drawCity();
+    if (state.view === 'city') cityView.draw();
     if (state.view === 'smells') smellView.draw(state);
     assistant.sync();
     document.title = `${$('#title').textContent} · ${repoName} 架构阅读器`;
@@ -1615,7 +753,7 @@
       // Source files left out because a directory carries an excluded name. They are easy to
       // miss in a repository that keeps real code in a directory called build or test.
       const skipped = Object.entries(snapshot.skippedDirs || {});
-      paintSource(
+      sourceView.paintSource(
         '当前分析快照',
         `架构阅读器 ${snapshot.readerVersion}`,
         `<p>${escape(repoName)} · Git <code>${escape(commit)}</code></p><p>Python ${number(snapshot.indexed)} 个文件，TypeScript / JavaScript ${number(snapshot.frontendIndexed)} 个文件。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件仅提供源码、规模与扫描证据。` : ''}解析到 ${number(snapshot.statements.length)} 处直接导入。</p><p>${Object.keys(p.floors).length} 个目录有职责解读，${Object.keys(evidence).length} 条证据已定位到 Git blob。</p><p>城市指标 ${metric} · ${metric === 'RLOC' ? '此提交的 CodeCharta 导出' : '非空源码行，包含注释'}</p>${runs ? `<h3>模型分析记录</h3>${runs}` : ''}${skipped.length ? `<details open><summary>按目录名跳过的源码文件 · ${number(skipped.reduce((sum, [, count]) => sum + count, 0))}</summary><p>${skipped.map(([name, count]) => `<code>${escape(name)}</code> · ${number(count)}`).join('　')}</p><p>这些目录名在任意深度都被排除，因为它们通常放依赖、构建产物或测试。确属源码的目录可以在运行阅读器前设置 <code>ARCHREADER_KEEP_DIRS=目录1,目录2</code> 保留。</p></details>` : ''}${issues.length ? `<details><summary>跳过的文件 · ${issues.length}</summary>${issues.map(([path, reason]) => `<p>${escape(path)} · ${escape(reason)}</p>`).join('')}</details>` : ''}`,
@@ -1629,10 +767,10 @@
       const [fileId, symbolIndex] = String(value).split(':').map(Number);
       const file = files[fileId];
       const symbol = Number.isInteger(symbolIndex) ? file?.symbols[symbolIndex] : null;
-      return openFileCode(file, symbol?.[1] || 1);
+      return sourceView.openFileCode(file, symbol?.[1] || 1);
     }
     if (action === 'proof') {
-      openProof(value);
+      sourceView.openProof(value);
       return;
     }
     if (action === 'floor-site') return floorReader.openImport(Number(value));
@@ -1640,7 +778,7 @@
     if (action === 'floor-function') {
       const [fileId, symbolIndex] = value.split(':').map(Number);
       const file = files[fileId];
-      if (file) openSymbol(symbolIndex, file);
+      if (file) sourceView.openSymbol(symbolIndex, file);
       return;
     }
     if (action === 'floor-more-rows') return floorReader.moreRows();
@@ -1654,7 +792,7 @@
     if (action === 'floor-object-fullscreen') return floorReader.objectFullscreen();
     if (action === 'floor-zoom') return mount?.command(value);
     if (action === 'symbol') {
-      openSymbol(Number(value));
+      sourceView.openSymbol(Number(value));
       return;
     }
     if (action === 'camera') {
@@ -1664,7 +802,7 @@
     if (action === 'find-symbol') {
       const [file, index] = value.split(':').map(Number);
       dispatch('find-file', file);
-      openSymbol(index);
+      sourceView.openSymbol(index);
       return;
     }
     const before = { ...state },
@@ -1843,25 +981,25 @@
       case 'city-mode':
         state.cityMode = value;
         if (value === 'packages' && selectedFile())
-          state.area = groupFor(selectedFile());
+          state.area = cityView.groupFor(selectedFile());
         if (value === 'packages') state.file = -1;
         resetCamera();
-        cityFilter = '';
+        cityView.clear();
         break;
       case 'city-area':
-        if (!cityGroups.has(value)) return;
+        if (!cityView.groups.has(value)) return;
         state.area = value;
         state.file = -1;
         state.cityMode = 'packages';
         break;
       case 'city-drill':
-        if (!cityGroups.has(value)) return;
+        if (!cityView.groups.has(value)) return;
         state.area = value;
         state.file = -1;
         state.scope = 'focus';
         state.cityMode = 'files';
         resetCamera();
-        cityFilter = '';
+        cityView.clear();
         break;
       case 'city-root':
         focusNode('system');
@@ -1869,29 +1007,29 @@
         state.scope = 'all';
         break;
       case 'scope':
-        if (value === 'focus' && cityLevel() === 'packages' && state.area) {
+        if (value === 'focus' && cityView.cityLevel() === 'packages' && state.area) {
           const prefix = focused()?.prefix || '';
-          if (prefix && !cityGroups.get(state.area)?.path.startsWith(prefix))
+          if (prefix && !cityView.groups.get(state.area)?.path.startsWith(prefix))
             state.area = '';
         }
         state.scope = value;
         break;
       case 'find-file':
         fileFocus(Number(value));
-        state.area = groupFor(files[Number(value)]);
+        state.area = cityView.groupFor(files[Number(value)]);
         state.cityMode = 'files';
-        cityFilter = '';
+        cityView.clear();
         break;
       case 'file': {
         const f = files[Number(value)];
-        if (f && state.area && groupFor(f) === state.area) {
+        if (f && state.area && cityView.groupFor(f) === state.area) {
           state.file = f.id;
           state.cityMode = 'files';
           break;
         }
-        const all = !cityFocus() || state.scope === 'all';
+        const all = !cityView.cityFocus() || state.scope === 'all';
         fileFocus(Number(value), true);
-        state.area = groupFor(f);
+        state.area = cityView.groupFor(f);
         state.cityMode = 'files';
         if (all) state.scope = 'all';
         break;
@@ -1900,15 +1038,14 @@
         state.file = -1;
         break;
       case 'more-files':
-        cityLimit += 50;
-        renderCityList();
+        cityView.more();
         return;
       default:
         return;
     }
     if (finder.open) finder.close();
     if (before.view !== state.view || before.scope !== state.scope)
-      cityFilter = '';
+      cityView.clear();
     const newFloor =
       before.room !== state.room ||
       before.group !== state.group ||
@@ -1966,11 +1103,7 @@
   document.addEventListener('input', (event) => {
     if (event.target.id === 'fp-search') floorReader.search(event.target.value);
     if (event.target.id === 'fp-object-search') floorReader.objectSearch(event.target.value);
-    if (event.target.id === 'city-filter') {
-      cityFilter = event.target.value;
-      cityLimit = 35;
-      renderCityList();
-    }
+    if (event.target.id === 'city-filter') cityView.filter(event.target.value);
   });
   document.addEventListener('keydown', (event) => {
     if (event.target.id !== 'city-filter') return;
@@ -1991,7 +1124,7 @@
       return;
     }
     if (b.id === 'find-open') {
-      openFinder();
+      finderView.open();
       return;
     }
     if (b.dataset.view) {
@@ -2018,7 +1151,7 @@
     if (event.target.id === 'pkg-picker')
       dispatch('package', event.target.value);
   });
-  $('#query').addEventListener('input', findResults);
+  $('#query').addEventListener('input', finderView.update);
   $('#query').addEventListener('keydown', (event) => {
     if (event.key === 'ArrowDown') {
       $('#results button')?.focus();
@@ -2040,7 +1173,7 @@
       !event.target.matches('input,select,textarea')
     ) {
       event.preventDefault();
-      openFinder();
+      finderView.open();
     }
   });
   window.matchMedia('(max-width: 540px)').addEventListener('change', () => {
@@ -2059,5 +1192,5 @@
   loadObjectIndex();
   const linkedProof = new URLSearchParams(location.search).get('proof');
   if (linkedProof && Object.hasOwn(evidence, linkedProof))
-    openProof(linkedProof);
+    sourceView.openProof(linkedProof);
 })();

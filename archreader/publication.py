@@ -432,6 +432,7 @@ def publish(payload, output):
         (web / p).read_text()
         for p in ("reader.css", "floor-plan.css", "assistant.css", "smells.css")
     )
+    # One script in dependency order: the view factories first, the reader's core last.
     js = "\n".join(
         (web / p).read_text()
         for p in (
@@ -445,6 +446,11 @@ def publish(payload, output):
             "assistant.js",
             "smell-map.js",
             "smells.js",
+            "source-view.js",
+            "finder-view.js",
+            "city-view.js",
+            "curated-view.js",
+            "map-view.js",
             "reader.js",
         )
     )
