@@ -246,3 +246,7 @@ node --test tests/*.test.cjs
 ## 致谢
 
 实现过程中参考了 [CodeBoarding](https://github.com/CodeBoarding/CodeBoarding)、[CodeCharta](https://github.com/MaibornWolff/codecharta)、[LikeC4](https://github.com/likec4/likec4)、[Wirehouse](https://github.com/sardi-dev/wirehouse) 和 [ExplorViz](https://github.com/ExplorViz/deployment) 的思路，依赖平面图的房间、端口与连线导航方式来自 Wirehouse。
+
+## 许可证
+
+本仓库采用 [MIT 许可证](LICENSE)。
