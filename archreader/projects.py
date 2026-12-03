@@ -912,10 +912,19 @@ class Projects:
                     trace("model", message)
 
             with self.model_slots:
-                result = (
-                    invoke(cfg, prompt, item)
-                    if self.model_call is invoke
-                    else self.model_call(cfg, prompt)
+                # Only the request is made again, after a failure that passes with time.
+                # The interpretation that asked for it sees one call: the attempts do not
+                # count against its calls and nothing is kept between them, so a run cut
+                # off after they ran out goes on with this very call.
+                result = retry_transient(
+                    lambda: (
+                        invoke(cfg, prompt, item)
+                        if self.model_call is invoke
+                        else self.model_call(cfg, prompt)
+                    ),
+                    lambda note: progress(
+                        f"{label} · {cfg['model']} · 第 {call.rounds} 次模型调用：{note}"
+                    ),
                 )
             # Some relays deliver only a final result, and tests/other providers may not stream.
             for kind in FIELDS:
@@ -927,6 +936,8 @@ class Projects:
             return result
 
         call.trace = trace
+        # Calls this run asked of the model since it reached the current repository, one per
+        # ``call``: a request made again after a passing failure is still the same call.
         call.rounds = 0
         try:
             progress("准备项目工作区")

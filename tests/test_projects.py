@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -72,6 +73,9 @@ class ProjectFlow(unittest.TestCase):
         self.critic = False
         self.reviewed = []
         self.fail_at = None
+        # The relay failing on some calls: the step, the first of its calls to fail, how
+        # many attempts in a row, and what it says.
+        self.failing = None
 
     def step(self, prompt):
         """The interpretation a prompt belongs to, by the context it carries."""
@@ -94,7 +98,8 @@ class ProjectFlow(unittest.TestCase):
         """Route model calls through the fixture, recording the step and prompt of each.
 
         A call is cut off when its step is ``self.fail_at`` and as many calls of that step
-        were made before as it names.
+        were made before as it names. The relay fails the calls ``self.failing`` names,
+        with what it says there.
         """
         calls, prompts = [], []
 
@@ -104,10 +109,36 @@ class ProjectFlow(unittest.TestCase):
             prompts.append(prompt)
             if self.fail_at and self.fail_at == (step, calls.count(step)):
                 raise ModelError("模拟中转站中断")
+            if self.failing:
+                at, first, left, said = self.failing
+                if step == at and left and calls.count(step) >= first:
+                    self.failing[2] -= 1
+                    raise ModelError(said)
             return self.model(cfg, prompt)
 
         self.app.model_call = model
         return calls, prompts
+
+    @contextmanager
+    def no_wait(self, retries="3"):
+        """A run whose retries come at once: the wait before one is recorded, not slept.
+
+        ``retries`` is what ``ARCHREADER_MODEL_RETRIES`` says during the run.
+        """
+        waits, pause = [], time.sleep
+
+        def sleep(seconds):
+            # A job is polled with short sleeps; only the wait before a retry is skipped.
+            if seconds < 2:
+                pause(seconds)
+            else:
+                waits.append(seconds)
+
+        with (
+            patch("archreader.relay.time.sleep", sleep),
+            patch.dict(os.environ, {"ARCHREADER_MODEL_RETRIES": retries}),
+        ):
+            yield waits
 
     def cut_off(self, at, **answers):
         """Analyse a project that is cut off at ``at``; return its ID, the calls and prompts."""
@@ -1195,3 +1226,135 @@ class ProjectFlow(unittest.TestCase):
         self.assertEqual(self.wait(afresh)["state"], "done")
         self.assertEqual(calls[6], "system")
         self.assertEqual(prompts[6], prompts[0])
+
+    def test_a_call_that_fails_with_something_passing_is_sent_again_as_the_same_call(self):
+        pid = self.make()
+        calls, prompts = self.watch()
+        self.rooms, self.probe = True, True
+        self.failing = ["system", 2, 1, "中转站限流，请稍后重试。"]
+        with self.no_wait() as waits:
+            self.app.start(pid, "project")
+            done = self.wait(pid)
+        self.assertEqual(done["state"], "done", done["message"])
+        # The call that asked for it sends the request again unchanged: the architecture
+        # took the two calls it takes without the failure.
+        self.assertEqual(calls[:3], ["system"] * 3)
+        self.assertEqual(prompts[2], prompts[1])
+        self.assertEqual(waits, [2])
+        client = self.app.conf(pid)["repos"][0]["id"]
+        release = self.app.publication(pid)
+        analysis = saved(
+            self.app.folder(pid, client, release["repos"][client]["version"])
+            / "analysis.json"
+        )
+        self.assertEqual(analysis["generation"]["system"]["rounds"], 2)
+        notes = [e["message"] for e in done["events"] if "正在重试" in e["message"]]
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(
+            notes[0].endswith(
+                "第 2 次模型调用：中转站限流，请稍后重试。 正在重试本轮请求（第 1 次，共 3 次）。"
+            )
+        )
+        # The next call goes on with the count: the retry was no call of its own.
+        asked = [e["message"] for e in done["events"] if "次模型调用" in e["message"]]
+        self.assertTrue(asked[asked.index(notes[0]) + 1].endswith("第 3 次模型调用"))
+        self.assertIsNone(self.app.draft(pid, client))
+
+    def test_only_a_failure_that_passes_with_time_is_sent_again(self):
+        pid = self.make()
+        calls, prompts = self.watch()
+        self.failing = ["system", 1, 1, "中转站鉴权失败，请检查认证方式和密钥。"]
+        with self.no_wait() as waits:
+            self.app.start(pid, "project")
+            failed = self.wait(pid)
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("鉴权失败", failed["message"])
+        self.assertEqual((calls, waits), (["system"], []))
+        self.assertFalse(any("正在重试" in e["message"] for e in failed["events"]))
+        # With retries switched off, a failure that would pass is not sent again either.
+        self.failing = ["system", 1, 1, "Claude Agent SDK 响应超时。"]
+        calls.clear()
+        with self.no_wait("0") as waits:
+            self.app.start(pid, "project")
+            failed = self.wait(pid)
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("响应超时", failed["message"])
+        self.assertEqual((calls, waits), (["system"], []))
+
+    def test_retries_that_ran_out_stop_the_job_and_it_goes_on_with_that_call(self):
+        self.rooms, self.probe = True, True
+        pid = self.make()
+        calls, prompts = self.watch()
+        self.failing = ["system", 2, 99, "模型响应超时，请稍后重试。"]
+        with self.no_wait() as waits:
+            self.app.start(pid, "project")
+            failed = self.wait(pid)
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("响应超时", failed["message"])
+        # The call before answered once. Then one attempt and three retries that each
+        # wait longer, all of the same request.
+        self.assertEqual(calls, ["system"] * 5)
+        self.assertEqual(prompts[1:], [prompts[1]] * 4)
+        self.assertEqual(waits, [2, 4, 8])
+        client = self.app.conf(pid)["repos"][0]["id"]
+        draft = self.app.draft(pid, client)
+        # No attempt of the call that failed is kept: the next run sends it as it was.
+        self.assertEqual(
+            (draft["step"]["kind"], draft["step"]["calls"], len(draft["step"]["feedback"])),
+            ("system", 1, 1),
+        )
+        self.failing = None
+        asked = len(prompts)
+        events = self.go_on(pid, calls)
+        self.assertEqual(calls[0], "system")
+        self.assertEqual(prompts[asked], prompts[asked - 1])
+        self.assertIn(draft["step"]["feedback"][0], prompts[asked])
+        self.assertEqual(calls.count("system"), 3)
+        self.assertTrue(any("从系统架构解读继续" in e for e in events))
+        self.assertIsNone(self.app.draft(pid, client))
+
+    def test_a_smell_review_call_is_sent_again_by_one_retry_not_by_two(self):
+        source = self.sources[0]
+        (source / "app/options.py").write_text(
+            "".join(f"def option{i}(a,b,c,d,e,f): return {i}\n" for i in range(16))
+        )
+        (source / "app/lengthy.py").write_text(
+            "".join(
+                f"def lengthy{i}():\n" + "    x = 1\n" * 90 + "    return x\n"
+                for i in range(4)
+            )
+        )
+        run_git(source, "add", ".")
+        run_git(source, "commit", "-m", "review candidates")
+        pid = self.make()
+        calls, _ = self.watch()
+        self.critic = True
+        # Whatever scanners this machine has, the candidates are the reader's own.
+        tools = patch(
+            "archreader.scanning.versions",
+            return_value={"Lizard": None, "jscpd": None, "SonarJS": None},
+        )
+        # The relay goes down for good while the second batch is reviewed.
+        self.failing = [
+            "smells",
+            2,
+            99,
+            "中转站上游暂不可用，请稍后重试或在模型设置中更换模型。",
+        ]
+        with tools, self.no_wait() as waits:
+            self.app.start(pid, "project")
+            failed = self.wait(pid)
+            self.assertEqual(failed["state"], "failed")
+            # The first batch was asked once, the second four times: the review leaves
+            # the retry to the call instead of retrying around it a second time.
+            self.assertEqual(calls.count("smells"), 5)
+            self.assertEqual(waits, [2, 4, 8])
+            decided = len(self.reviewed)
+            self.assertEqual(decided, 3)
+            self.failing = None
+            events = self.go_on(pid, calls)
+        # Only the batches after the first are asked; none of it is submitted again.
+        self.assertEqual(calls[:3], ["smells", "smells", "system"])
+        self.assertEqual(len(self.reviewed), len(set(self.reviewed)))
+        self.assertGreater(len(self.reviewed), decided)
+        self.assertTrue(any("已恢复上次通过源码校验的批次" in e for e in events))

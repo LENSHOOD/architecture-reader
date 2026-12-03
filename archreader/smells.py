@@ -5,7 +5,7 @@ from itertools import batched, islice
 
 from .agent import Explorer, interpret
 from .publication import require
-from .relay import retry_transient, text
+from .relay import text
 from .scan_merge import SCAN_RULES, group_signals
 from .smell_catalog import build_catalog
 from .smell_signals import PER_KIND, RULES, candidates
@@ -189,12 +189,8 @@ def review(
     if coverage:
         coverage(len(reviewed), total)
 
-    def ask(prompt):
-        return retry_transient(lambda: call(prompt), progress)
-
-    if hasattr(call, "trace"):
-        ask.trace = call.trace
-
+    # No retry around ``call``: the job that owns it sends a request again by itself when
+    # the relay reports a failure that passes with time. Two retries would multiply.
     explorer = Explorer(snapshot, facts)
     for batch in batched(pending, PER_KIND):
         explorer.proofs.clear()  # Only evidence read for this batch is admissible.
@@ -218,7 +214,7 @@ def review(
         )
         (accepted, proofs), _ = interpret(
             explorer,
-            ask,
+            call,
             PROMPT,
             {"candidates": cards},
             lambda result, batch=batch, explorer=explorer: validate_decisions(
