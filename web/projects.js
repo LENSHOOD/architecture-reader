@@ -29,6 +29,33 @@
       done: '已完成',
       idle: '待分析',
     })[s] || s;
+  const stageName = {
+    system: '系统架构解读',
+    review: '系统架构复核',
+    rooms: '目录职责解读',
+    smells: '异味首批复核',
+    release: '校验与发布',
+  };
+  function keptText(row) {
+    // A repository whose system architecture was still being interpreted, or
+    // reviewed, has nothing finished yet; after that the count says what closed.
+    const done = [
+      !['system', 'review'].includes(row.stage) && '系统架构',
+      row.rooms > 0 && `${row.rooms} 个目录的职责`,
+      row.smells && '异味首批复核',
+    ].filter(Boolean);
+    const at =
+      row.stage === 'rooms' && row.room != null
+        ? `目录 ${row.room || '/'} 的职责解读`
+        : stageName[row.stage];
+    return `已完成：${done.length ? done.join('、') : '无'} · 停在：${at}${
+      row.calls ? `（已调用模型 ${row.calls} 次）` : ''
+    }`;
+  }
+  const keptRow = (r) =>
+    `<li><b>${esc(r.name)}</b> · Git ${esc(r.commit.slice(0, 8))} · ${esc(keptText(r))}</li>`;
+  const keptNotice = (rows) =>
+    `<div class="p-resume" role="status"><strong>上次的分析没有完成，已保留 ${rows.length} 个仓库的进度。</strong><ul>${rows.map(keptRow).join('')}</ul><small>「继续分析」从中断处接着做，不重复已完成的步骤；「重新开始」会丢弃这些进度，从头解读。</small></div>`;
   function choose(id, push = true) {
     selected = id;
     if (push) history.pushState(null, '', projectUrl(id));
@@ -74,7 +101,7 @@
     $('#p-list').innerHTML = projects
       .map(
         (x) =>
-          `<a href="${esc(projectUrl(x.id))}" data-project="${esc(x.id)}" ${x.id === detail?.id ? 'aria-current="page"' : ''}>${esc(x.name)}<small>${x.repos.length} 个仓库</small></a>`,
+          `<a href="${esc(projectUrl(x.id))}" data-project="${esc(x.id)}" ${x.id === detail?.id ? 'aria-current="page"' : ''}>${esc(x.name)}<small>${x.repos.length} 个仓库${!busy(x.job) && x.unfinished?.length ? ' · 待继续' : ''}</small></a>`,
       )
       .join('');
     $('#p-detail').hidden = !detail;
@@ -92,21 +119,28 @@
     document.title = `${name} · 项目工作台`;
     $('#p-name').textContent = name;
     $('#p-chat').disabled = !published.id;
+    // A job continues what an interrupted analysis finished; the buttons say so.
+    const kept = running ? [] : detail.unfinished || [];
     $('#p-edit').disabled = running;
     $('#p-start').disabled = running;
+    $('#p-restart').hidden = !kept.length;
     $('#p-start').textContent = running
       ? job.kind === 'clone'
         ? '正在克隆…'
         : '正在分析…'
-      : '开始分析';
+      : kept.length
+        ? '继续分析'
+        : '开始分析';
     const jobLog = (job.events || [])
       .slice(-10)
       .map((e) => `<li>${esc(e.message)}</li>`)
       .join('');
-    $('#p-progress').innerHTML =
+    const jobBlock =
       job.state !== 'idle'
         ? `<div class="p-job ${job.state === 'failed' ? 'ar-error' : ''}"><span class="p-indicator"></span><strong>${esc(statusName(job.state))}</strong><span>${esc(job.message)}</span>${job.reviewProgress ? `<strong>${esc(ArchitectureAgent.reviewProgressText(job))}</strong>` : ''}${job.trace ? `<button type="button" class="ar-secondary" data-agent="trace" data-job="${esc(job.id)}">查看 Agent 执行记录</button>` : ''}${jobLog ? `<details ${running ? 'open' : ''}><summary>任务记录</summary><ol class="ar-log">${jobLog}</ol></details>` : ''}</div>`
         : '';
+    $('#p-progress').innerHTML =
+      (kept.length ? keptNotice(kept) : '') + jobBlock;
     if (detail.recentJobs?.length) {
       const entries = detail.recentJobs
         .map(
@@ -199,11 +233,39 @@
     const pid = detail.id;
     $('#p-start').disabled = true;
     try {
+      // Without ``resume: false`` the service continues what an interrupted
+      // analysis finished.
       await api(`projects/${pid}/jobs`, { kind: 'project' });
       await refresh();
     } catch (err) {
       $('#p-progress').textContent = err.message;
       $('#p-start').disabled = false;
+    }
+  };
+  $('#p-restart').onclick = () => {
+    $('#p-restart-list').innerHTML = (detail.unfinished || [])
+      .map(keptRow)
+      .join('');
+    $('#p-restart-message').textContent = '';
+    $('#p-restart-confirm').disabled = false;
+    $('#p-restart-dialog').showModal();
+  };
+  $('#p-restart-cancel').onclick = () => $('#p-restart-dialog').close();
+  $('#p-restart-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const button = $('#p-restart-confirm');
+    button.disabled = true;
+    try {
+      await api(`projects/${detail.id}/jobs`, {
+        kind: 'project',
+        resume: false,
+      });
+      $('#p-restart-dialog').close();
+      await refresh();
+    } catch (err) {
+      $('#p-restart-message').textContent = err.message;
+    } finally {
+      button.disabled = false;
     }
   };
   refresh().then(() => {

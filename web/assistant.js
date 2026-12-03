@@ -77,7 +77,8 @@ const ArchitectureAgent = (() => {
       jobTimer,
       jobWatch = 0,
       reviewContext,
-      chatContext = '';
+      chatContext = '',
+      unfinished = [];
     const readContext = () => getContext() || {};
     const getPath = () => {
       const { project } = readContext();
@@ -303,10 +304,23 @@ const ArchitectureAgent = (() => {
             : '按当前提交汇集多语言扫描证据，重新复核每类最强的 3 组候选。';
         return;
       }
+      const scope = uform.elements.scope.value;
+      // A job goes on with what an interrupted analysis finished.
+      const left = unfinished.filter(
+        (r) => scope === 'project' || (scope === 'system' && r.repo === readContext().repo),
+      );
+      if (left.length) {
+        $('#ar-update-hint').textContent =
+          (scope === 'project'
+            ? `有 ${left.length} 个仓库留有未完成的分析`
+            : '该仓库留有未完成的分析') +
+          '，会从中断处继续。要从头开始，请在项目工作台选择「重新开始」。';
+        return;
+      }
       $('#ar-update-hint').textContent =
-        uform.elements.scope.value === 'room'
+        scope === 'room'
           ? '重新解读当前快照中该目录的直接成员、职责与分层。'
-          : uform.elements.scope.value === 'rebuild'
+          : scope === 'rebuild'
             ? '固定在当前已发布提交，重新归纳系统、运行形态和业务组件之间的协作关系。'
             : '获取配置分支的提交，构建 AST 并复核架构。校验通过后发布。';
     }
@@ -330,8 +344,12 @@ const ArchitectureAgent = (() => {
       showJob({ state: 'queued', message: '正在读取项目任务…' });
       try {
         const path = getPath();
-        const job = await api(path + '/job');
+        // The project, with its job and the analyses that can be continued.
+        const data = await api(path);
+        const job = data.job;
         if (run !== jobWatch) return;
+        unfinished = data.unfinished || [];
+        if (unfinished.length) hint();
         showJob(job);
         if (busy(job)) {
           if (startAll && (job.kind !== 'smells-all' || job.repo !== c.repo))

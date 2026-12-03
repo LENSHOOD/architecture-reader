@@ -288,7 +288,13 @@ def bind_scan_origins(snapshot, finding, evidence):
     return {**finding, "origins": origins}
 
 
-def materialize(snapshot, facts, analysis):
+def verify(snapshot, facts, analysis):
+    """Check an interpretation against the snapshot before any of it is published.
+
+    Returns the evidence, bound to the blobs and line ranges of the snapshot, and the
+    smell report. An unfinished analysis is continued only when it passes these checks,
+    so they are kept apart from the object index and the payload built below.
+    """
     evidence = bind_evidence(snapshot, analysis["evidence"])
     validate_model(analysis["model"], evidence, facts)
     validate_groups(analysis["packageAnalysis"], facts, evidence)
@@ -323,13 +329,18 @@ def materialize(snapshot, facts, analysis):
                     covered.add(index)
             require(len(covered) == len(sites) and sites, "异味来源未覆盖每处实现")
         evidence.update(proofs)
-        if report["schema"] == 2:
-            report = {
-                **report,
-                "findings": [
-                    bind_scan_origins(snapshot, f, evidence) for f in report["findings"]
-                ],
-            }
+    return evidence, report
+
+
+def materialize(snapshot, facts, analysis):
+    evidence, report = verify(snapshot, facts, analysis)
+    if report is not None and report["schema"] == 2:
+        report = {
+            **report,
+            "findings": [
+                bind_scan_origins(snapshot, f, evidence) for f in report["findings"]
+            ],
+        }
     object_index = validate_object_index(compile_objects(snapshot, facts), snapshot)
     return {
         **facts,

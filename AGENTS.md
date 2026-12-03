@@ -119,11 +119,14 @@ curl -s -X POST "$B/api/projects" "${H[@]}" -d @- <<JSON
 JSON
 curl -s -X POST "$B/api/projects/PROJECT_ID/jobs" "${H[@]}" -d '{"kind":"project"}'
 curl -s "$B/api/projects/PROJECT_ID/job"                # poll until state is done or failed
+curl -s "$B/api/projects/PROJECT_ID"                    # job, published, unfinished
 ```
 
 `source` may be an HTTPS/SSH Git URL or an absolute local path; `branch` may be empty for the default branch. The project (`project.json`), its publication pointer (`published.json`) and the current job (`job.json`) stay in `.reader/projects/<project id>/`.
 
 When the job is `done`, the reader page is `http://127.0.0.1:4310/architecture-reader/p/<project id>/<repo id>/`. Report the published commit and that URL. On `failed`, report `message`; the previous publication stays readable.
+
+`project` and `system` jobs keep what they interpret: each finished step and each model call that returned. After a failure or a restart, `unfinished` in `GET api/projects/<id>` lists, per repository, the `commit`, the `stage` it stopped at (`system`, `review`, `rooms`, `smells`, `release`), how many directories' responsibilities (`rooms`) and the smell review (`smells`) are done, the directory that was open (`room`) and the model calls its conversation used (`calls`). While the list is not empty, a new `project` or `system` job **continues** each of them from where it stopped, on the commit it started even when the branch has moved on. To start over instead, send `"resume": false`; that discards the kept analysis. A kept analysis is no longer continued once the repository published another version, or when it is removed from the project or configured with another address or branch; the job then starts that repository over and says so in `message`.
 
 Job kinds:
 
@@ -168,6 +171,7 @@ claude --plugin-dir ./plugin
 
 - `/arch-reader:status` lists projects, repository IDs and the latest job state.
 - `/arch-reader:update <project>` runs a `project` job with `--wait`; add `<repo id>` or `<repo id> <directory>` to narrow it, or `--smells first|next|all` for smell review.
+- An interrupted analysis is continued by the next `update`; `--restart` on `plugin/scripts/readerctl.py update` starts over instead.
 
 The plugin only talks to an already running service, default port 4310 (`ARCHREADER_PORT` to change).
 
@@ -198,7 +202,7 @@ When you summarize for the user, distinguish what the source proves (imports, si
 | `ARCHREADER_PROJECTS_DIR` | Default project store (`--projects-dir` wins) |
 | `ARCHREADER_KEEP_SNAPSHOTS` | Snapshot versions kept per repository, default 10. The published version always stays; `0` keeps every version |
 | `ARCHREADER_MODEL_TIMEOUT` | Seconds one model call may take, default 180 (30 to 3600) |
-| `ARCHREADER_MODEL_RETRIES` | Further attempts after a rate limit, timeout or relay restart, default 3 (0 to 10) |
+| `ARCHREADER_MODEL_RETRIES` | Further attempts after a rate limit, timeout or relay restart in the smell review and in Q&A, default 3 (0 to 10). The calls that interpret the architecture do not retry |
 | `ARCHREADER_KEEP_DIRS` | Comma-separated directory names that must not be skipped, for example `build,test` |
 | `ARCHREADER_SCANNER_PYTHON` | Interpreter that has Lizard for smell scans (default `.reader/scanners/bin/python`) |
 | `ARCHREADER_PORT` | Port used by `plugin/scripts/readerctl.py` |
@@ -211,6 +215,7 @@ When you summarize for the user, distinguish what the source proves (imports, si
 | `.reader/projects/<id>/project.json` | Repositories and branches |
 | `.reader/projects/<id>/published.json` | Pointer to the verified publication of each repository |
 | `.reader/projects/<id>/job.json` | Current or last job |
+| `.reader/projects/<id>/drafts/<repo id>.json` | What an interrupted `project` or `system` job interpreted so far; removed when the repository publishes |
 | `.reader/projects/<id>/traces/` | Public model output and lookup log per job |
 
 ## Changing this repository
@@ -241,7 +246,7 @@ node --test tests/*.test.cjs
 | `TypeScript 分析失败。请先在阅读器目录运行 npm ci。` | `node_modules/` is missing. Run `npm ci` in this directory. |
 | `请先在模型设置中配置中转站密钥。` | No usable credentials. Save `custom` settings or configure Claude Code. |
 | `Claude Agent SDK 调用失败…` | The SDK could not reach the base URL or the model rejected the request. Use `POST api/test` to check. |
-| `Claude Agent SDK 响应超时。` | One call exceeded the limit, 180 seconds by default. Retry, raise `ARCHREADER_MODEL_TIMEOUT`, or choose a faster relay or model. |
+| `Claude Agent SDK 响应超时。` | One call exceeded the limit, 180 seconds by default. What the job finished is kept: start the job again to continue, or raise `ARCHREADER_MODEL_TIMEOUT` or choose a faster relay or model so the call fits. |
 | `该项目目录已有阅读器服务在运行。` | A second `serve` on the same project store. Reuse the running one. |
 | `只接受本机同源请求` | The request's `Host`, `Origin` or `Sec-Fetch-Site` is not loopback and same-origin. Call `127.0.0.1:<port>` directly, without a proxy. |
 | `页面快照已更新，请刷新后重新分析。` | The page's `version` is no longer published. Read the current version and retry. |

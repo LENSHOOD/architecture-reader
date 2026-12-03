@@ -10,11 +10,23 @@ from .relay import PROVIDER, text
 from .store import json_bytes
 
 
-def review_existing(snapshot, facts, doc, model, call):
-    # Retain the curated topology, navigation, drill-downs and environment overlays at the same commit.
+def review_existing(snapshot, facts, doc, model, call, resume=None, keep=None):
+    """Review the nodes of a published architecture against the same commit.
+
+    The curated topology, navigation, drill-downs and environment overlays are retained.
+    Nodes are reviewed in batches of six. ``keep`` receives the state after every model
+    call and ``resume`` the state an interrupted call left, which names the batch that
+    was open; the batches before it are already in ``doc``.
+    """
     explorer = Explorer(snapshot, facts)
     items = list(doc["model"]["nodes"].items())
-    for batch in batched(items, 6):
+    state = resume if isinstance(resume, dict) else {}
+    state["kind"] = "review"
+    if type(state.get("batch")) is not int or state["batch"] < 0:
+        state["batch"] = 0
+    for index, batch in enumerate(batched(items, 6)):
+        if index < state["batch"]:
+            continue
         context = []
         for key, node in batch:
             samples = []
@@ -72,7 +84,12 @@ def review_existing(snapshot, facts, doc, model, call):
             '复核已确认的架构拓扑，按源码重新描述职责与边界。输出 {"nodes":[{"id":"原ID","description":"具体职责","boundary":"职责边界","ref":"该节点 sources 中的原始 ref"}]}。此任务直接用 sources 的原始 ref。',
             context,
             accept,
+            state,
+            keep,
         )
+        state.update(batch=index + 1, calls=0, feedback=[])
+        if keep:
+            keep(state)
     doc.setdefault("generation", {})["system"] = {
         "provider": PROVIDER,
         "model": model,

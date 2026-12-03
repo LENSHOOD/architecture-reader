@@ -14,6 +14,17 @@ from .publication import TONES, identifier, require
 from .store import ReaderError, json_bytes
 
 ROOM_BATCH = 24
+ATTEMPTS = 7  # model calls one interpretation may use
+
+
+def readings(data):
+    """The source excerpts in decoded output: their ref, path, first line and the lines read."""
+    if isinstance(data, dict):
+        own = [data] if all(k in data for k in ("ref", "path", "first", "lines")) else []
+        return own + [e for value in data.values() for e in readings(value)]
+    if isinstance(data, list):
+        return [e for value in data for e in readings(value)]
+    return []
 
 
 def join(room, name):
@@ -560,10 +571,33 @@ def architecture_result(explorer, result, doc, compose_services=()):
     }
 
 
-def interpret(explorer, invoke, instruction, context, accept):
+def interpret(
+    explorer, invoke, instruction, context, accept, conversation=None, keep=None
+):
+    """Return ``(accepted, calls)``: a result that passed ``accept``, and the calls it took.
+
+    ``conversation`` is where this one stands: how many calls it used and what was asked
+    and answered. It is kept current after every call and handed to ``keep``, so a run cut
+    off in the middle goes on where it stopped. The next call then gets the prompt the
+    interrupted one got, and the excerpts cited before are read again, which restores
+    their refs.
+    """
     prefix = BASE_PROMPT + "\n" + instruction + "\n" + json_bytes(context).decode()
-    feedback = []
-    for attempt in range(7):
+    conversation = {} if conversation is None else conversation
+    feedback = conversation.setdefault("feedback", [])
+
+    def decoded(line):
+        try:
+            return json.loads(line)
+        except ValueError:  # A remark on a rejected result, not a query.
+            return None
+
+    for excerpt in (e for line in feedback for e in readings(decoded(line))):
+        try:
+            explorer.read(excerpt["path"], excerpt["first"], len(excerpt["lines"]))
+        except (ValueError, TypeError):
+            pass  # Not a piece of this snapshot, so a result may not cite it either.
+    for attempt in range(conversation.get("calls", 0), ATTEMPTS):
         result = None
         try:
             deadline = (
@@ -598,6 +632,9 @@ def interpret(explorer, invoke, instruction, context, accept):
                     feedback.append(
                         json_bytes({"query": query, "answer": answer}).decode()
                     )
+                conversation["calls"] = attempt + 1
+                if keep:
+                    keep(conversation)
                 continue
             accepted = accept(result)
             if hasattr(invoke, "trace"):
@@ -616,16 +653,36 @@ def interpret(explorer, invoke, instruction, context, accept):
             feedback.append(
                 "上一次输出未通过校验。请根据原始成员和 ref 修正：" + str(exc)[:250]
             )
+            conversation["calls"] = attempt + 1
+            if keep:
+                keep(conversation)
     raise ReaderError("分析轮次已用尽。" + feedback[-1][:300])
 
 
 def run_analysis(
-    snapshot, facts, doc, model, room=None, invoke=None, provider="Ollama"
+    snapshot,
+    facts,
+    doc,
+    model,
+    room=None,
+    invoke=None,
+    provider="Ollama",
+    resume=None,
+    keep=None,
 ):
+    """Interpret the system architecture (``room`` None) or the direct members of a directory.
+
+    ``keep`` receives the state of this interpretation after every model call, and
+    ``resume`` is the state an interrupted call left: ``kind`` and, for a directory,
+    the groups of the batches it had closed. A continued call asks the model the same
+    thing the interrupted one was asked.
+    """
     explorer = Explorer(snapshot, facts)
     invoke = invoke or ollama(model)
+    state = resume if isinstance(resume, dict) else {}
     if room is None:
         context = explorer.architecture_context()
+        state["kind"] = "system"
         _, rounds = interpret(
             explorer,
             invoke,
@@ -634,11 +691,13 @@ def run_analysis(
             lambda result: architecture_result(
                 explorer, result, doc, context["composeServices"]
             ),
+            state,
+            keep,
         )
     else:
         context, is_dirs = explorer.room_context(room)
         members = context["members"]
-        groups, notes, rounds = [], {}, 0
+        state["kind"], state["room"] = "room", room
         taxonomy = []
         if len(members) > ROOM_BATCH and context["totalMembers"] > 24:
             catalog = [
@@ -663,14 +722,29 @@ def run_analysis(
                 )
                 return names
 
-            taxonomy, rounds = interpret(
-                explorer,
-                invoke,
-                '通读所有直接成员，设计 2–8 个互补、简明的业务职责组供随后逐批归类。输出 {"taxonomy":[{"name":"职责名称","why":"覆盖哪些职责"}]}。',
-                {"directory": room, "catalog": catalog},
-                accept_taxonomy,
-            )
-        for batch in batched(members, ROOM_BATCH):
+            if isinstance(state.get("taxonomy"), list):
+                taxonomy = state["taxonomy"]
+            else:
+                # Before the first batch, the conversation that is open planned the groups.
+                taxonomy, planned = interpret(
+                    explorer,
+                    invoke,
+                    '通读所有直接成员，设计 2–8 个互补、简明的业务职责组供随后逐批归类。输出 {"taxonomy":[{"name":"职责名称","why":"覆盖哪些职责"}]}。',
+                    {"directory": room, "catalog": catalog},
+                    accept_taxonomy,
+                    state,
+                    keep,
+                )
+                state["rounds"] = state.get("rounds", 0) + planned
+                state.update(taxonomy=taxonomy, calls=0, feedback=[])
+                if keep:
+                    keep(state)
+        closed = state.get("batches") if isinstance(state.get("batches"), list) else []
+        # The groups of the batches an interrupted call had closed are part of the result.
+        groups = [g for pair in closed for g in pair[0]]
+        notes = {path: note for pair in closed for path, note in pair[1].items()}
+        rounds = state.get("rounds", 0)  # Calls so far, including those before a cut-off
+        for batch in list(batched(members, ROOM_BATCH))[len(closed):]:
             names = {m["name"] for m in batch}
             partial = {
                 **context,
@@ -693,10 +767,16 @@ def run_analysis(
                 ROOM_PROMPT,
                 partial,
                 classify,
+                state,
+                keep,
             )
             groups.extend(classified)
             notes.update(reasons)
-            rounds += calls
+            closed.append([classified, reasons])
+            state["rounds"] = rounds = rounds + calls
+            state.update(batches=closed, calls=0, feedback=[])
+            if keep:
+                keep(state)
         store_groups(room, {m["name"] for m in members}, is_dirs, groups, notes, doc)
     used = {
         r

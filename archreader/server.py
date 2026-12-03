@@ -129,6 +129,7 @@ class Handler(SimpleHTTPRequestHandler):
                             data.get("repo"),
                             data.get("room"),
                             data.get("version"),
+                            resume=data.get("resume", True),
                         ),
                         202,
                     )

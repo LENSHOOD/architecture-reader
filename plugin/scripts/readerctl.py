@@ -23,6 +23,11 @@ def main():
     )
     p.add_argument("--wait", action="store_true")
     p.add_argument(
+        "--restart",
+        action="store_true",
+        help="丢弃未完成的分析，从头解读；默认从中断处继续",
+    )
+    p.add_argument(
         "--port", type=int, default=int(os.getenv("ARCHREADER_PORT", "4310"))
     )
     args = p.parse_args()
@@ -59,6 +64,7 @@ def main():
                         "name": x["name"],
                         "job": x["job"]["state"],
                         "repos": [r["id"] for r in x["repos"]],
+                        "unfinished": [r["repo"] for r in x.get("unfinished", [])],
                     }
                     for x in projects
                 ],
@@ -90,6 +96,7 @@ def main():
             "repo": args.repo,
             "version": conf["published"]["repos"].get(args.repo, {}).get("version"),
             "room": "" if args.room == "." else args.room,
+            "resume": not args.restart,
         },
     )
     print(job["id"], job["message"], flush=True)

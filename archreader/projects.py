@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import intelligence, scanning, smells
-from .agent import Explorer, run_analysis
+from .agent import ATTEMPTS, Explorer, run_analysis
 from .discovery import suggested_rooms
 from .index import compiler, projects_root
 from .publication import (
@@ -22,6 +22,7 @@ from .publication import (
     prepare_published_payload,
     publish,
     require,
+    verify,
 )
 from .relay import PROVIDER, ModelError, Relay, invoke, retry_transient, text
 from .smell_catalog import build_catalog
@@ -31,10 +32,104 @@ from .traces import FIELDS, JobTrace, clean, public_item
 RUNNING = {"queued", "running"}
 SMELL_JOBS = ("smells", "smells-more", "smells-all")
 PINNED_JOBS = ("room", "rebuild", *SMELL_JOBS)
+# The jobs that interpret a repository from its system architecture down to its directories.
+# Each step they finish is kept, so that a run cut off by a timeout or a restart is continued
+# by the next one instead of paid for again.
+FULL_JOBS = ("project", "system")
+# Where an unfinished analysis stopped, in the order a run interprets a repository.
+STAGES = ("system", "review", "rooms", "smells", "release")
+KEPT = ("commit", "model", "rooms", "smells", "stage", "updated")
+COMMIT = re.compile(r"[a-f0-9]{40}")
 
 
 def now():
     return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def well_formed(draft):
+    """Whether a file holds an unfinished analysis as this reader writes it."""
+    return (
+        isinstance(draft, dict)
+        and isinstance(draft.get("commit"), str)
+        and COMMIT.fullmatch(draft["commit"])
+        and (draft.get("base") is None or isinstance(draft["base"], str))
+        and isinstance(draft.get("analysis"), dict)
+        and type(draft.get("rooms")) is int
+        and draft["rooms"] >= 0
+        and type(draft.get("smells")) is bool
+        and draft.get("stage") in STAGES
+        and isinstance(draft.get("model"), str)
+        and isinstance(draft.get("updated"), str)
+    )
+
+
+def conversation(state):
+    """Whether ``state`` is a model conversation as ``interpret`` keeps it."""
+    return (
+        isinstance(state, dict)
+        and isinstance(state.get("feedback"), list)
+        and all(isinstance(line, str) for line in state["feedback"])
+        and type(state.get("calls")) is int
+        and state["calls"] >= 0
+    )
+
+
+def kept_step(state):
+    """The interpretation an unfinished analysis was cut off in, when it can be continued.
+
+    The system architecture (``system``), the review of a published one (``review``, at
+    batch ``batch``) or the members of a directory (``room``, with the groups of the
+    batches it had closed). A conversation out of calls starts over, the rest of its
+    interpretation kept. None for anything this reader cannot go on with.
+    """
+    if not conversation(state):
+        return None
+    if state["calls"] >= ATTEMPTS:
+        state = {**state, "calls": 0, "feedback": []}
+    kind = state.get("kind")
+    if kind == "system":
+        return state
+    if kind == "review":
+        return state if type(state.get("batch")) is int and state["batch"] >= 0 else None
+    if kind != "room" or not isinstance(state.get("room"), str):
+        return None
+    batches, taxonomy = state.get("batches", []), state.get("taxonomy")
+    if not (
+        isinstance(batches, list)
+        and all(
+            isinstance(pair, list)
+            and len(pair) == 2
+            and isinstance(pair[0], list)
+            and isinstance(pair[1], dict)
+            for pair in batches
+        )
+    ):
+        return None
+    if taxonomy is not None and not (
+        isinstance(taxonomy, list)
+        and taxonomy
+        and all(isinstance(name, str) for name in taxonomy)
+    ):
+        return None
+    if type(state.get("rounds", 0)) is not int:
+        return None
+    return state
+
+
+def open_stage(draft, step):
+    """What the next run goes on with in an unfinished analysis.
+
+    ``step`` is the interpretation that was open when the run was cut off, if any.
+    """
+    if step:
+        if step["kind"] == "room":
+            return f"目录 {step['room'] or '/'} 的职责解读"
+        return "系统架构解读" if step["kind"] == "system" else "系统架构复核"
+    if draft["stage"] in ("system", "review"):
+        return "系统架构解读"
+    return {"rooms": "目录职责解读", "smells": "异味首批复核", "release": "校验与发布"}[
+        draft["stage"]
+    ]
 
 
 VERSION = re.compile(r"[a-f0-9]{32}")
@@ -217,10 +312,22 @@ class Projects:
         self.relay = relay or Relay()
         self.model_call = model_call
         self.model_slots = threading.BoundedSemaphore(3)
+        self.drafts = {}  # By file: its size and modification, and what was read then.
         for file in self.root.glob("*/job.json"):
             job = saved(file)
             if job["state"] in RUNNING:
-                job.update(state="failed", message="本地服务已重启，可重新运行此任务。")
+                kept = False
+                if (file.parent / "project.json").is_file():
+                    try:
+                        kept = bool(self.unfinished(file.parent.name))
+                    except (OSError, ValueError, KeyError, TypeError):
+                        kept = False  # A project this reader cannot read says so elsewhere.
+                job.update(
+                    state="failed",
+                    message="本地服务已重启，可继续上次未完成的分析。"
+                    if kept
+                    else "本地服务已重启，可重新运行此任务。",
+                )
                 atomic(file, json_bytes(job))
 
     def home(self, pid):
@@ -263,11 +370,143 @@ class Projects:
             key=lambda f: f.stat().st_mtime_ns,
             reverse=True,
         )[:8]
+        published = self.publication(pid)
         return {
             **conf,
-            "published": self.publication(pid),
+            "published": published,
             "job": self.job(pid),
             "recentJobs": [saved(f) for f in recent],
+            "unfinished": self.unfinished(pid, conf, published),
+        }
+
+    def draft(self, pid, rid):
+        """The unfinished analysis of a repository, or None.
+
+        Read again only when the file changed since it was read last.
+        """
+        if not (isinstance(rid, str) and re.fullmatch(r"[a-z0-9-]{1,80}", rid)):
+            return None
+        path = self.home(pid) / "drafts" / (rid + ".json")
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        place = str(path)
+        key = (info.st_mtime_ns, info.st_size)
+        cached = self.drafts.get(place)
+        if cached is None or cached[0] != key:
+            try:
+                data = saved(path)
+            except (OSError, ValueError):
+                return None
+            cached = (key, data if well_formed(data) else None)
+            self.drafts[place] = cached
+        return cached[1]
+
+    def unfinished(self, pid, conf=None, publication=None):
+        """The analyses that were cut off and can still be continued, one row per repository."""
+        conf = conf or self.conf(pid)
+        publication = publication or self.publication(pid)
+        rows = []
+        for repo in conf["repos"]:
+            draft = self.draft(pid, repo["id"])
+            if not draft or not self.on_base(draft, publication["repos"].get(repo["id"])):
+                continue
+            step = kept_step(draft["step"]) if "step" in draft else None
+            if "step" in draft and step is None:
+                continue
+            rows.append(
+                {
+                    "repo": repo["id"],
+                    "name": repo["name"],
+                    **{k: draft[k] for k in KEPT},
+                    "room": step["room"] if step and step["kind"] == "room" else None,
+                    "calls": step["calls"] if step else None,
+                }
+            )
+        return rows
+
+    @staticmethod
+    def on_base(draft, record):
+        """Whether the publication an unfinished analysis started from is still the repository's.
+
+        A directory or smell job that published since then would be undone by continuing it.
+        """
+        base = (
+            record["version"]
+            if record and record["commit"] == draft["commit"]
+            else None
+        )
+        return draft["base"] == base
+
+    def drop_draft(self, pid, rid, review=False):
+        """Forget the unfinished analysis of a repository.
+
+        With ``review`` the smell batches reviewed for its commit go with it, so that the
+        next analysis reviews them again instead of picking them up.
+        """
+        home = self.home(pid)
+        draft = self.draft(pid, rid)
+        (home / "drafts" / (rid + ".json")).unlink(missing_ok=True)
+        self.drafts.clear()
+        path = home / "reviews" / (rid + ".json")
+        if review and draft and path.is_file():
+            try:
+                cached = saved(path)
+            except (OSError, ValueError):
+                return
+            anchor = cached.get("anchor")
+            if isinstance(anchor, list) and anchor and anchor[0] == draft["commit"]:
+                path.unlink(missing_ok=True)
+
+    @staticmethod
+    def indexed(snap, prev, shapes):
+        """The facts of ``snap``, with the interpretation it goes on with when it follows
+        the publication at ``prev``. A list passed as ``shapes`` receives the functions and
+        classes met on the way, which the smell review reads."""
+        doc, baseline = load_analysis(snap, prev / "analysis.json" if prev else None)
+        return doc, baseline, compiler(snap, baseline, shapes=shapes)
+
+    def continued(self, pid, key, dest, draft, before, label, progress):
+        """What an unfinished analysis needs to go on, or None when it can no longer be used.
+
+        Its commit is analysed even when the branch has moved on: finishing the analysis
+        costs the calls still open, a new start would cost all of them. None when that
+        commit is gone from the local clone, or what was interpreted no longer passes the
+        checks made before publishing. ``step`` is the interpretation that was open, with
+        the conversation the next call goes on with.
+        """
+        try:
+            step = kept_step(draft["step"]) if "step" in draft else None
+            if "step" in draft and step is None:
+                return None
+            snap = Snapshot(dest, draft["commit"])
+            progress(
+                f"{label} · {snap.commit[:8]} · 建立多语言源码清单与 Python / TS / JS 导入索引"
+            )
+            same = bool(before and before["commit"] == snap.commit)
+            prev = self.folder(pid, key, before["version"]) if same else None
+            shapes = []
+            _, baseline, facts = self.indexed(snap, prev, shapes)
+            doc = draft["analysis"]
+            if doc.get("commit") != snap.commit:
+                return None
+            verify(snap, facts, doc)
+        except (ReaderError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return {
+            "snap": snap,
+            "prev": prev,
+            "same": same,
+            "baseline": baseline,
+            "facts": facts,
+            "shapes": shapes,
+            "doc": draft["analysis"],
+            "rooms": draft["rooms"],
+            "smells": draft["smells"],
+            "stage": draft["stage"],
+            "step": step,
+            "where": open_stage(draft, step),
         }
 
     def save(self, pid, data):
@@ -277,10 +516,15 @@ class Projects:
             isinstance(raw, list) and 1 <= len(raw) <= 32, "项目需要 1 至 32 个仓库"
         )
         repos = [repository(r) for r in raw]
-        require(len({r["id"] for r in repos}) == len(repos), "同一仓库和分支重复")
+        ids = {r["id"] for r in repos}
+        require(len(ids) == len(repos), "同一仓库和分支重复")
         with self.lock:
             if pid:
-                self.conf(pid)
+                for repo in self.conf(pid)["repos"]:
+                    if repo["id"] not in ids:
+                        # Removed, or with another address or branch (which is another ID):
+                        # nothing of its interrupted analysis applies.
+                        self.drop_draft(pid, repo["id"])
             else:
                 pid = slug(name) + "-" + uuid.uuid4().hex[:8]
             require(self.job(pid)["state"] not in RUNNING, "当前任务还在运行")
@@ -557,7 +801,7 @@ class Projects:
             "truncated": len(visible) != len(lines),
         }
 
-    def start(self, pid, kind, rid=None, room=None, expected=None):
+    def start(self, pid, kind, rid=None, room=None, expected=None, resume=True):
         with self.lock:
             conf = self.conf(pid)
             ids = {r["id"] for r in conf["repos"]}
@@ -565,6 +809,7 @@ class Projects:
                 kind in ("clone", "project", "system", *PINNED_JOBS),
                 "未知任务类型",
             )
+            require(type(resume) is bool, "继续标志无效")
             require(kind in ("clone", "project") or rid in ids, "此仓库未配置在项目中")
             if kind == "room":
                 require(
@@ -611,11 +856,13 @@ class Projects:
             job["trace"] = True
             atomic(self.home(pid) / "job.json", json_bytes(job))
             threading.Thread(
-                target=self._run, args=(conf, job.copy(), cfg, rid, room), daemon=True
+                target=self._run,
+                args=(conf, job.copy(), cfg, rid, room, resume),
+                daemon=True,
             ).start()
             return job
 
-    def _run(self, conf, job, cfg, rid, room):
+    def _run(self, conf, job, cfg, rid, room, resume=True):
         pid = conf["id"]
         home = self.home(pid)
         kind = job["kind"]
@@ -687,6 +934,8 @@ class Projects:
             old = self.publication(pid)
             records = dict(old["repos"])
             payloads = {}
+            review_only = kind in SMELL_JOBS
+            all_remaining = kind == "smells-all"
             for spec in conf["repos"]:
                 key = spec["id"]
                 catalog = {}
@@ -716,26 +965,92 @@ class Projects:
                         progress(
                             f"{label} · 分析采用已获取的 {rev[:8]}，本机副本保留原工作树。"
                         )
-                snap = Snapshot(dest, rev)
-                progress(
-                    f"{label} · {snap.commit[:8]} · 建立多语言源码清单与 Python / TS / JS 导入索引"
-                )
-                same = before and before["commit"] == snap.commit
-                prev = self.folder(pid, key, before["version"]) if same else None
-                doc, baseline = load_analysis(
-                    snap, prev / "analysis.json" if prev else None
-                )
-                review_only = kind in SMELL_JOBS
-                all_remaining = kind == "smells-all"
-                previous = doc.get("smellReport")
-                if all_remaining and previous:
-                    total = sum(r["candidates"] for r in previous["rules"])
-                    if len(previous["reviewed"]) == total:
-                        coverage(total, total)
-                        progress("此提交的候选已全部复核。", "done")
-                        return
-                shapes = None if kind == "room" else []
-                facts = compiler(snap, baseline, shapes=shapes)
+                # A run that was cut off left what it had interpreted so far. Continue that
+                # when it still applies. A new start discards it together with the smell
+                # batches reviewed for its commit.
+                kept = None
+                if kind in FULL_JOBS:
+                    draft = self.draft(pid, key)
+                    if draft is None:
+                        self.drop_draft(pid, key)  # A file this reader cannot read.
+                    elif not resume:
+                        self.drop_draft(pid, key, review=True)
+                        progress(f"{label} · 已丢弃上次未完成的分析，从头解读")
+                    else:
+                        if self.on_base(draft, before):
+                            kept = self.continued(
+                                pid, key, dest, draft, before, label, progress
+                            )
+                        if kept is None:
+                            self.drop_draft(pid, key)
+                            progress(f"{label} · 上次未完成的分析已不适用，从头解读")
+                if kept is None:
+                    snap = Snapshot(dest, rev)
+                    progress(
+                        f"{label} · {snap.commit[:8]} · 建立多语言源码清单与 Python / TS / JS 导入索引"
+                    )
+                    same = before and before["commit"] == snap.commit
+                    prev = self.folder(pid, key, before["version"]) if same else None
+                    shapes = None if kind == "room" else []
+                    doc, baseline, facts = self.indexed(snap, prev, shapes)
+                    previous = doc.get("smellReport")
+                    if all_remaining and previous:
+                        total = sum(r["candidates"] for r in previous["rules"])
+                        if len(previous["reviewed"]) == total:
+                            coverage(total, total)
+                            progress("此提交的候选已全部复核。", "done")
+                            return
+                else:
+                    snap, prev, same = kept["snap"], kept["prev"], kept["same"]
+                    doc, baseline, facts = kept["doc"], kept["baseline"], kept["facts"]
+                    previous = doc.get("smellReport")
+                    shapes = kept["shapes"]
+                    if snap.commit != rev:
+                        progress(f"{label} · 分支已有新提交 {rev[:8]}，先完成上次开始的分析")
+                    step = kept["step"]
+                    interpreted = step is None or step["kind"] == "room"
+                    finished = [
+                        text
+                        for text, done in (
+                            ("系统架构", interpreted),
+                            (f"{kept['rooms']} 个目录的职责", kept["rooms"] > 0),
+                            ("异味首批复核", kept["smells"]),
+                        )
+                        if done
+                    ]
+                    progress(
+                        f"{label} · 继续 {snap.commit[:8]} 上未完成的分析："
+                        + ("、".join(finished) + "已完成，" if finished else "")
+                        + f"从{kept['where']}继续"
+                    )
+                # The interpretation that was cut off, if one was open.
+                step = kept["step"] if kept else None
+                state = None
+                if kind in FULL_JOBS:
+                    state = {
+                        "commit": snap.commit,
+                        "base": before["version"] if same else None,
+                        "model": cfg["model"],
+                        "rooms": kept["rooms"] if kept else 0,
+                        # A report carried over from the publication counts as a finished review.
+                        "smells": kept["smells"] if kept else previous is not None,
+                        "stage": kept["stage"] if kept else "system",
+                    }
+
+                    def keep(step=None, doc=doc, state=state, key=key):
+                        """Keep what is interpreted so far.
+
+                        ``step`` is the interpretation that is open, with the model
+                        conversation the next call goes on with.
+                        """
+                        state["updated"] = now()
+                        atomic(
+                            home / "drafts" / (key + ".json"),
+                            json_bytes(
+                                {**state, "analysis": doc, **({"step": step} if step else {})}
+                            ),
+                        )
+
                 if not baseline and not same:
                     doc["name"] = spec["name"]
                 call.rounds = 0
@@ -743,20 +1058,14 @@ class Projects:
                     progress(f"{label} · 解读 {room or '/'} 的直接成员与职责")
                     run_analysis(snap, facts, doc, cfg["model"], room, call, PROVIDER)
                 elif not review_only:
-                    if (
-                        kind != "rebuild"
-                        and doc.get("model")
-                        and (
-                            baseline
-                            or doc.get("generation", {}).get("system", {}).get("method")
-                            == 2
-                        )
-                    ):
+                    # A continued analysis has its system architecture already, unless the
+                    # run was cut off while it was being interpreted.
+                    keeping = keep if state is not None else None
+                    if step is not None and step["kind"] == "review":
                         intelligence.review_existing(
-                            snap, facts, doc, cfg["model"], call
+                            snap, facts, doc, cfg["model"], call, resume=step, keep=keeping
                         )
-                    else:
-                        progress(f"{label} · 根据请求流程与工作区依赖重建 C1–C3")
+                    elif step is not None and step["kind"] == "system":
                         run_analysis(
                             snap,
                             facts,
@@ -764,7 +1073,43 @@ class Projects:
                             cfg["model"],
                             invoke=call,
                             provider=PROVIDER,
+                            resume=step,
+                            keep=keeping,
                         )
+                    elif kept is None:
+                        if (
+                            kind != "rebuild"
+                            and doc.get("model")
+                            and (
+                                baseline
+                                or doc.get("generation", {})
+                                .get("system", {})
+                                .get("method")
+                                == 2
+                            )
+                        ):
+                            if state is not None:
+                                state["stage"] = "review"
+                            intelligence.review_existing(
+                                snap, facts, doc, cfg["model"], call, keep=keeping
+                            )
+                        else:
+                            progress(f"{label} · 根据请求流程与工作区依赖重建 C1–C3")
+                            run_analysis(
+                                snap,
+                                facts,
+                                doc,
+                                cfg["model"],
+                                invoke=call,
+                                provider=PROVIDER,
+                                keep=keeping,
+                            )
+                    if state is not None:
+                        state["stage"] = "rooms"
+                        # The directory that is still open stays in the file until it is
+                        # finished: cut off in its next call, the run after this one goes on
+                        # with the batches it had closed.
+                        keep(step if step is not None and step["kind"] == "room" else None)
                     explorer = Explorer(snap, facts)
                     targets = suggested_rooms(explorer, doc["model"])
                     for target in targets:
@@ -774,9 +1119,30 @@ class Projects:
                         ):
                             continue
                         progress(f"{label} · 解读目录职责 {target or '/'}")
-                        run_analysis(
-                            snap, facts, doc, cfg["model"], target, call, PROVIDER
+                        open_here = (
+                            step
+                            if step is not None
+                            and step["kind"] == "room"
+                            and step["room"] == target
+                            else None
                         )
+                        run_analysis(
+                            snap,
+                            facts,
+                            doc,
+                            cfg["model"],
+                            target,
+                            call,
+                            PROVIDER,
+                            resume=open_here,
+                            keep=keeping,
+                        )
+                        if state is not None:
+                            state["rooms"] += 1
+                            keep()
+                    if state is not None:
+                        state["stage"] = "smells"
+                        keep()
                 if shapes is not None:
                     scan = review_scan(
                         home,
@@ -837,6 +1203,11 @@ class Projects:
                             catalog=catalog,
                             **recovery,
                         )
+                    if state is not None:
+                        # A review skipped because the scan found the same candidates is
+                        # finished too: the report of the publication stands.
+                        state.update(smells=True, stage="release")
+                        keep()
                 progress(f"{label} · 校验源码、Git blob 和行号")
                 payload = materialize(snap, facts, doc)
                 payloads[key] = payload
@@ -861,6 +1232,10 @@ class Projects:
                 view = intelligence.overview(conf["name"], payloads, call)
             release = {"id": uuid.uuid4().hex, "time": now(), "repos": records, **view}
             atomic(home / "published.json", json_bytes(release))
+            # What these repositories published is finished. A directory or smell job leaves
+            # nothing to continue either: it moved the publication the analysis started from.
+            for key in payloads:
+                self.drop_draft(pid, key)
             if journal is not None:
                 shutil.rmtree(journal.directory, ignore_errors=True)
             # The release makes the versions behind it history; keep a bounded amount of it.
