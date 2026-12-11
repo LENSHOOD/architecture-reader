@@ -8,6 +8,8 @@ import tokenize
 from collections import defaultdict
 from pathlib import Path
 
+from .go_index import go_object_index
+
 OBJECT_INDEX_SCHEMA = 1
 OBJECT_INDEX_KIND = "object-uses"
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -220,4 +222,7 @@ def compile_objects(snapshot, facts):
             check=True,
         )
         result["refs"].update(json.loads(proc.stdout))
+    go_refs, go_fields = go_object_index(snapshot, facts)
+    result["refs"].update(go_refs)
+    result["fields"].update(go_fields)
     return object_index_document(snapshot.commit, result)

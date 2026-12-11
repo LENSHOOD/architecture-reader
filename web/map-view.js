@@ -122,7 +122,7 @@ function createMapView(ctx) {
           (ctx.state.level === 2 ? ctx.deploymentNotes() : '');
         ctx.$('#inspector').innerHTML = ctx.panel(
           '快照覆盖',
-          `<div>${ctx.number(ctx.snapshot.indexed + ctx.snapshot.frontendIndexed)} 个文件已有 AST 索引。${ctx.snapshot.sourceOnly ? `另有 ${ctx.number(ctx.snapshot.sourceOnly)} 个其他语言文件可查阅源码和扫描结果。` : ''}</div>`,
+          `<div>${ctx.number(ctx.snapshot.indexed + ctx.snapshot.frontendIndexed + (ctx.snapshot.goIndexed || 0))} 个文件已有静态索引。${ctx.snapshot.sourceOnly ? `另有 ${ctx.number(ctx.snapshot.sourceOnly)} 个其他语言文件可查阅源码和扫描结果。` : ''}</div>`,
         );
         return;
       }

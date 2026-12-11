@@ -4,6 +4,7 @@
   let projects = [],
     selected = new URLSearchParams(location.search).get('p'),
     editingId,
+    intentTarget,
     poll,
     detail;
   const agent = setup(
@@ -36,6 +37,31 @@
     smells: '异味首批复核',
     release: '校验与发布',
   };
+  const intentStageName = {
+    facts: '确定性提取',
+    classify: '全量功能归类',
+    mechanisms: '单条机制追踪',
+    concepts: '概念组件归纳',
+    entities: '包与实体整理',
+    rules_decisions: '横切规则与决策',
+    reconcile: '确定性对账',
+    roles: '角色判定',
+    verify: '校验与发布',
+  };
+  function intentKeptText(row) {
+    const done = row.totalMechanisms
+      ? `已完成 ${row.completedMechanisms}/${row.totalMechanisms} 条机制`
+      : '尚未进入机制追踪';
+    const at = intentStageName[row.stage] || row.stage;
+    return `${done} · 停在：${at}${row.currentMechanism ? `（${row.currentMechanism}）` : ''}${row.focus ? ` · 关注：${row.focus}` : ''}`;
+  }
+  const intentKeptNotice = (rows) =>
+    `<div class="p-resume" role="status"><strong>设计意图分析未完成，已保存 ${rows.length} 个仓库的阶段与机制进度。</strong><ul>${rows
+      .map(
+        (r) =>
+          `<li><b>${esc(r.name)}</b> · Git ${esc(r.commit.slice(0, 8))} · ${esc(intentKeptText(r))}</li>`,
+      )
+      .join('')}</ul><small>点击对应仓库的「继续设计意图」会跳过已完成的机制，只重跑中断处。</small></div>`;
   function keptText(row) {
     // A repository whose system architecture was still being interpreted, or
     // reviewed, has nothing finished yet; after that the count says what closed.
@@ -101,7 +127,7 @@
     $('#p-list').innerHTML = projects
       .map(
         (x) =>
-          `<a href="${esc(projectUrl(x.id))}" data-project="${esc(x.id)}" ${x.id === detail?.id ? 'aria-current="page"' : ''}>${esc(x.name)}<small>${x.repos.length} 个仓库${!busy(x.job) && x.unfinished?.length ? ' · 待继续' : ''}</small></a>`,
+          `<a href="${esc(projectUrl(x.id))}" data-project="${esc(x.id)}" ${x.id === detail?.id ? 'aria-current="page"' : ''}>${esc(x.name)}<small>${x.repos.length} 个仓库${!busy(x.job) && (x.unfinished?.length || x.intentUnfinished?.length) ? ' · 待继续' : ''}</small></a>`,
       )
       .join('');
     $('#p-detail').hidden = !detail;
@@ -121,13 +147,19 @@
     $('#p-chat').disabled = !published.id;
     // A job continues what an interrupted analysis finished; the buttons say so.
     const kept = running ? [] : detail.unfinished || [];
+    const intentKept = running ? [] : detail.intentUnfinished || [];
+    const intentKeptByRepo = new Map(intentKept.map((r) => [r.repo, r]));
     $('#p-edit').disabled = running;
     $('#p-start').disabled = running;
     $('#p-restart').hidden = !kept.length;
     $('#p-start').textContent = running
       ? job.kind === 'clone'
         ? '正在克隆…'
-        : '正在分析…'
+        : job.kind === 'intent'
+          ? '正在生成意图…'
+          : job.kind === 'mechanism'
+            ? '正在重跑机制…'
+            : '正在分析…'
       : kept.length
         ? '继续分析'
         : '开始分析';
@@ -140,12 +172,14 @@
         ? `<div class="p-job ${job.state === 'failed' ? 'ar-error' : ''}"><span class="p-indicator"></span><strong>${esc(statusName(job.state))}</strong><span>${esc(job.message)}</span>${job.reviewProgress ? `<strong>${esc(ArchitectureAgent.reviewProgressText(job))}</strong>` : ''}${job.trace ? `<button type="button" class="ar-secondary" data-agent="trace" data-job="${esc(job.id)}">查看 Agent 执行记录</button>` : ''}${jobLog ? `<details ${running ? 'open' : ''}><summary>任务记录</summary><ol class="ar-log">${jobLog}</ol></details>` : ''}</div>`
         : '';
     $('#p-progress').innerHTML =
-      (kept.length ? keptNotice(kept) : '') + jobBlock;
+      (kept.length ? keptNotice(kept) : '') +
+      (intentKept.length ? intentKeptNotice(intentKept) : '') +
+      jobBlock;
     if (detail.recentJobs?.length) {
       const entries = detail.recentJobs
         .map(
           (j) =>
-            `<button type="button" class="ar-secondary" data-agent="trace" data-job="${esc(j.id)}">${esc(new Date(j.started).toLocaleString('zh-CN'))} · ${esc(j.room || { clone: '克隆', system: '仓库', rebuild: '重建架构', room: '目录', project: '项目', smells: '异味首批复核', 'smells-more': '异味下一批', 'smells-all': '整仓异味复核' }[j.kind])} · ${esc(statusName(j.state))}</button>`,
+            `<button type="button" class="ar-secondary" data-agent="trace" data-job="${esc(j.id)}">${esc(new Date(j.started).toLocaleString('zh-CN'))} · ${esc(j.room || j.mechanism || { clone: '克隆', system: '仓库', rebuild: '重建架构', room: '目录', project: '项目', smells: '异味首批复核', 'smells-more': '异味下一批', 'smells-all': '整仓异味复核', intent: '设计意图', mechanism: '重跑机制' }[j.kind] || j.kind)} · ${esc(statusName(j.state))}</button>`,
         )
         .join(' ');
       $('#p-progress').insertAdjacentHTML(
@@ -157,7 +191,13 @@
     $('#p-repos').innerHTML = repos
       .map((r) => {
         const rec = published.repos[r.id];
-        return `<article class="p-repo"><div><strong>${esc(r.name)}</strong><code>${esc(r.branch || '默认分支')}</code><p title="${esc(r.source)}">${esc(r.source)}</p><details><summary>本机目录</summary><p>${esc(r.directory)}</p></details></div><div><span class="p-chip">${r.cloned ? '已克隆' : '等待克隆'}</span>${rec ? `<a href="${repoUrl(id, r.id)}">打开架构 ↗</a>` : ''}</div></article>`;
+        const draft = intentKeptByRepo.get(r.id);
+        const intentLabel = draft
+          ? '继续设计意图'
+          : rec?.hasIntent
+            ? '更新设计意图'
+            : '生成设计意图';
+        return `<article class="p-repo"><div><strong>${esc(r.name)}</strong><code>${esc(r.branch || '默认分支')}</code><p title="${esc(r.source)}">${esc(r.source)}</p><details><summary>本机目录</summary><p>${esc(r.directory)}</p></details></div><div class="p-repo-tools"><span class="p-chip">${r.cloned ? '已克隆' : '等待克隆'}</span><button type="button" class="ar-secondary" data-intent-repo="${esc(r.id)}" ${running ? 'disabled' : ''}>${intentLabel}</button>${rec ? `<a href="${repoUrl(id, r.id)}">打开架构 ↗</a>` : ''}</div></article>`;
       })
       .join('');
     agent.sync();
@@ -267,6 +307,62 @@
     } finally {
       button.disabled = false;
     }
+  };
+  function openIntentDialog(rid) {
+    if (!detail) return;
+    const repo = detail.repos.find((r) => r.id === rid);
+    if (!repo) return;
+    const rec = detail.published.repos[rid];
+    const draft = (detail.intentUnfinished || []).find((x) => x.repo === rid);
+    intentTarget = { pid: detail.id, rid, version: rec?.version || null };
+    $('#p-intent-title').textContent = draft
+      ? '继续生成设计意图'
+      : rec?.hasIntent
+        ? '更新设计意图'
+        : '生成设计意图';
+    $('#p-intent-repo').textContent = `仓库：${repo.name}${rec ? ` · Git ${rec.commit.slice(0, 8)}` : ''}`;
+    const resumeBox = $('#p-intent-resume');
+    resumeBox.hidden = !draft;
+    if (draft)
+      resumeBox.innerHTML = `<strong>保留了上次未完成的进度</strong><p>${esc(intentKeptText(draft))}</p>`;
+    $('#p-intent-form').elements.focus.value = draft?.focus || '';
+    $('#p-intent-restart').hidden = !draft;
+    $('#p-intent-submit').textContent = draft ? '继续生成' : '开始生成';
+    $('#p-intent-message').textContent = '';
+    $('#p-intent-dialog').showModal();
+  }
+  async function launchIntent(resume) {
+    if (!intentTarget) return;
+    const submit = $('#p-intent-submit'),
+      restart = $('#p-intent-restart');
+    submit.disabled = true;
+    restart.disabled = true;
+    try {
+      await api(`projects/${intentTarget.pid}/jobs`, {
+        kind: 'intent',
+        repo: intentTarget.rid,
+        version: intentTarget.version || undefined,
+        focus: $('#p-intent-form').elements.focus.value.trim() || undefined,
+        resume,
+      });
+      $('#p-intent-dialog').close();
+      await refresh();
+    } catch (err) {
+      $('#p-intent-message').textContent = err.message;
+    } finally {
+      submit.disabled = false;
+      restart.disabled = false;
+    }
+  }
+  $('#p-repos').onclick = (e) => {
+    const btn = e.target.closest('button[data-intent-repo]');
+    if (btn) openIntentDialog(btn.dataset.intentRepo);
+  };
+  $('#p-intent-cancel').onclick = () => $('#p-intent-dialog').close();
+  $('#p-intent-restart').onclick = () => launchIntent(false);
+  $('#p-intent-form').onsubmit = (e) => {
+    e.preventDefault();
+    launchIntent(true);
   };
   refresh().then(() => {
     const job = new URLSearchParams(location.search).get('job');

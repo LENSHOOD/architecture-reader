@@ -130,6 +130,8 @@ class Handler(SimpleHTTPRequestHandler):
                             data.get("room"),
                             data.get("version"),
                             resume=data.get("resume", True),
+                            focus=data.get("focus"),
+                            mechanism=data.get("mechanism"),
                         ),
                         202,
                     )

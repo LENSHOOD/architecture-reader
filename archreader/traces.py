@@ -17,6 +17,11 @@ FIELDS = {
     "query": ("op", "value", "line"),
     "reviews": ("id", "verdict", "observation", "impact", "action", "confidence"),
     "taxonomy": ("name", "why"),
+    "plannedMechanisms": ("id", "title", "question", "group"),
+    "steps": ("n", "title", "from", "to", "verb", "does", "why", "whySrc"),
+    "concepts": ("id", "name", "locus", "role", "roleWhy", "job"),
+    "loci": ("id", "name", "sub"),
+    "rows": ("name", "cls", "where", "m"),
 }
 
 

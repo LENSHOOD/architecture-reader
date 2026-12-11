@@ -78,7 +78,8 @@ const ArchitectureAgent = (() => {
       jobWatch = 0,
       reviewContext,
       chatContext = '',
-      unfinished = [];
+      unfinished = [],
+      intentUnfinished = [];
     const readContext = () => getContext() || {};
     const getPath = () => {
       const { project } = readContext();
@@ -287,24 +288,48 @@ const ArchitectureAgent = (() => {
       }
     }
     function hint() {
-      const all = uform.elements.scope.value === 'smells-all';
-      $('#ar-update-title').textContent = all ? '整仓异味复核' : '更新架构';
+      const scope = uform.elements.scope.value;
+      const all = scope === 'smells-all';
+      const focusWrap = $('#ar-focus-wrap');
+      if (focusWrap) focusWrap.hidden = scope !== 'intent';
+      $('#ar-update-title').textContent = all
+        ? '整仓异味复核'
+        : scope === 'intent'
+          ? '生成 / 更新设计意图'
+          : scope === 'mechanism'
+            ? '重跑单条机制'
+            : '更新架构';
       uform.querySelector('[type=submit]').textContent = all
         ? '启动全量复核'
-        : '启动 Agent 分析';
+        : scope === 'intent'
+          ? '启动设计意图生成'
+          : scope === 'mechanism'
+            ? '重跑此机制'
+            : '启动 Agent 分析';
       if (all) {
         $('#ar-update-hint').textContent =
           '复核当前提交的整仓候选。每批校验后保存进度，中断后可继续。';
         return;
       }
-      if (uform.elements.scope.value.startsWith('smells')) {
+      if (scope === 'intent') {
+        const draft = intentUnfinished.find((r) => r.repo === readContext().repo);
+        $('#ar-update-hint').textContent = draft
+          ? `已保存未完成进度（已完成 ${draft.completedMechanisms}/${draft.totalMechanisms} 条机制，停在 ${draft.stage}），将从中断处继续。要从头生成请在项目工作台操作。`
+          : '先确定性提取清单、入口与 SQL 迁移，再按单条机制有界追踪并自动对账。每完成一条即保存进度。';
+        return;
+      }
+      if (scope === 'mechanism') {
         $('#ar-update-hint').textContent =
-          uform.elements.scope.value === 'smells-more'
+          '固定在当前提交，仅重新追踪这一条机制并刷新确定性对账，其余机制与组件保持不变。';
+        return;
+      }
+      if (scope.startsWith('smells')) {
+        $('#ar-update-hint').textContent =
+          scope === 'smells-more'
             ? '同一套扫描规则下保留已复核结果，按信号强度继续。'
             : '按当前提交汇集多语言扫描证据，重新复核每类最强的 3 组候选。';
         return;
       }
-      const scope = uform.elements.scope.value;
       // A job goes on with what an interrupted analysis finished.
       const left = unfinished.filter(
         (r) => scope === 'project' || (scope === 'system' && r.repo === readContext().repo),
@@ -333,13 +358,16 @@ const ArchitectureAgent = (() => {
       editing = c;
       uform.elements.scope.innerHTML =
         (c.repo
-          ? `<option value="system">当前仓库 · 系统架构</option><option value="rebuild">当前提交 · 重建架构拓扑</option><option value="smells">当前提交 · 代码异味首批复核</option><option value="smells-more">当前提交 · 继续复核下一批异味</option><option value="smells-all" ${c.reviewRemaining === 0 ? 'disabled' : ''}>当前提交 · 复核全部剩余异味候选</option>${c.selection?.room != null ? `<option value="room">当前目录 · ${esc(c.selection.room || '/')}</option>` : ''}`
+          ? `<option value="system">当前仓库 · 系统架构</option><option value="intent">当前仓库 · 生成 / 更新设计意图</option>${c.selection?.view === 'intent' && c.selection?.mechanism ? `<option value="mechanism">当前机制 · 重新追踪（${esc(c.selection.mechanism)}）</option>` : ''}<option value="rebuild">当前提交 · 重建架构拓扑</option><option value="smells">当前提交 · 代码异味首批复核</option><option value="smells-more">当前提交 · 继续复核下一批异味</option><option value="smells-all" ${c.reviewRemaining === 0 ? 'disabled' : ''}>当前提交 · 复核全部剩余异味候选</option>${c.selection?.room != null ? `<option value="room">当前目录 · ${esc(c.selection.room || '/')}</option>` : ''}`
           : '') + '<option value="project">整个项目 · 全部仓库</option>';
       if (scope) uform.elements.scope.value = scope;
+      else if (c.selection?.view === 'intent')
+        uform.elements.scope.value = 'intent';
       else if (c.selection?.view === 'smells')
         uform.elements.scope.value = 'smells-more';
       else if (c.selection?.view === 'deps')
         uform.elements.scope.value = 'room';
+      if (uform.elements.focus) uform.elements.focus.value = '';
       hint();
       showJob({ state: 'queued', message: '正在读取项目任务…' });
       try {
@@ -349,7 +377,8 @@ const ArchitectureAgent = (() => {
         const job = data.job;
         if (run !== jobWatch) return;
         unfinished = data.unfinished || [];
-        if (unfinished.length) hint();
+        intentUnfinished = data.intentUnfinished || [];
+        if (unfinished.length || intentUnfinished.length) hint();
         showJob(job);
         if (busy(job)) {
           if (startAll && (job.kind !== 'smells-all' || job.repo !== c.repo))
@@ -369,13 +398,17 @@ const ArchitectureAgent = (() => {
       showJob({ state: 'queued', message: '正在创建分析任务…' });
       try {
         const path = getPath();
+        const kind = uform.elements.scope.value;
         const job = await api(path + '/jobs', {
-          kind: uform.elements.scope.value,
+          kind,
           repo: editing.repo,
-          room:
-            uform.elements.scope.value === 'room'
-              ? editing.selection?.room
+          room: kind === 'room' ? editing.selection?.room : undefined,
+          focus:
+            kind === 'intent' && uform.elements.focus
+              ? uform.elements.focus.value.trim() || undefined
               : undefined,
+          mechanism:
+            kind === 'mechanism' ? editing.selection?.mechanism : undefined,
           version: editing.version,
         });
         showJob(job);

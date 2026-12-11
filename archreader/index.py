@@ -11,6 +11,7 @@ import tokenize
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
+from .go_index import go_index
 from .languages import language
 from .smell_signals import python_shapes
 from .store import ReaderError, json_bytes
@@ -338,11 +339,22 @@ def compiler(snapshot, baseline, *, shapes=None):
         symbols.update(front["symbols"])
         sites.extend(front["sites"])
         problems.update(front["problems"])
+    go_paths = [p for p in paths if p.endswith(".go")]
+    if go_paths:
+        go_symbols, go_counts, go_sites = go_index(snapshot, go_paths, problems)
+        symbols.update(go_symbols)
+        metrics.update(go_counts)
+        sites.extend(go_sites)
     ast_counts = (
         sum(p.endswith(".py") for p in symbols),
         sum(PurePosixPath(p).suffix in TS for p in symbols),
+        sum(p.endswith(".go") for p in symbols),
     )
-    other = [p for p in paths if PurePosixPath(p).suffix not in LANG]
+    other = [
+        p
+        for p in paths
+        if PurePosixPath(p).suffix not in LANG and not p.endswith(".go")
+    ]
     for path, raw in snapshot.contents(other):
         try:
             source = raw.decode("utf-8-sig")
@@ -356,7 +368,7 @@ def compiler(snapshot, baseline, *, shapes=None):
     if not symbols:
         raise ReaderError("所选提交中没有可读取的受支持语言实现文件")
     metric = "NLOC"
-    if baseline:
+    if baseline and baseline_dir and (baseline_dir / "metrics.json.gz").is_file():
         metrics = json.loads(
             gzip.decompress((baseline_dir / "metrics.json.gz").read_bytes())
         )
@@ -394,6 +406,7 @@ def compiler(snapshot, baseline, *, shapes=None):
         "imports": [[a, b, v] for (a, b), v in sorted(by_pkg.items())],
         "indexed": ast_counts[0],
         "frontendIndexed": ast_counts[1],
+        "goIndexed": ast_counts[2],
         "sourceOnly": len(symbols) - sum(ast_counts),
         "metric": metric,
         "issues": problems,

@@ -42,7 +42,7 @@ function createSourceView(ctx) {
         blocks,
       );
     }
-    function sourceEndpoint(file, line = 1) {
+    function sourceEndpoint(path, line = 1) {
       const workspace = ctx.snapshot.workspace;
       if (
         !workspace?.project ||
@@ -59,27 +59,46 @@ function createSourceView(ctx) {
         location.origin,
       );
       url.searchParams.set('v', workspace.version);
-      url.searchParams.set('path', file.path);
+      url.searchParams.set('path', path);
       url.searchParams.set('line', String(Math.max(1, line)));
       return url.href;
     }
-    function openFileCode(file, line = 1) {
-      if (!file) return;
-      const endpoint = sourceEndpoint(file, line);
+    function fileLanguage(path) {
+      if (path.endsWith('.py')) return 'Python';
+      if (/\.(ts|tsx|js|jsx|mts|cts|mjs|cjs)$/.test(path)) return 'TypeScript / JavaScript';
+      if (path.endsWith('.go')) return 'Go';
+      if (path.endsWith('.sql')) return 'SQL';
+      if (/\.(md|mdx)$/.test(path)) return '文档';
+      return '源码';
+    }
+    function openPathLine(path, line = 1, title = '') {
+      if (!path) return;
+      const endpoint = sourceEndpoint(path, line);
       const request = ++sourceRequest;
-      const language = file.path.endsWith('.py')
-        ? 'Python'
-        : /\.(ts|tsx|js|jsx)$/.test(file.path)
-          ? 'TypeScript / JavaScript'
-          : '源码';
+      const language = fileLanguage(path);
+      const heading = title || path.split('/').at(-1);
       if (!endpoint) {
-        const blocks = file.symbols
+        const key = `${path}:${line}`;
+        const bound = ctx.snapshot.intentEvidence?.[key];
+        if (bound) {
+          paintSource(
+            heading,
+            `${language} · 固定提交摘录`,
+            `${ctx.escape(bound.path)}<br>Git ${ctx.escape(ctx.commit.slice(0, 8))} · L${bound.line} · blob ${ctx.escape(bound.blob.slice(0, 8))}`,
+            bound.blocks,
+            '<p class="source-hint">离线页面展示围绕定位行的源码摘录。托管项目页可以读取固定提交的完整文件。</p>',
+            bound.line,
+          );
+          return;
+        }
+        const file = ctx.files.find((f) => f.path === path);
+        const blocks = (file?.symbols || [])
           .filter((symbol) => symbol[2])
           .map((symbol) => [symbol[1], symbol[2].split(/\r?\n/)]);
         paintSource(
-          file.path.split('/').at(-1),
+          heading,
           `${language} · 索引摘要`,
-          `${ctx.escape(file.path)}<br>Git ${ctx.escape(ctx.commit.slice(0, 8))}`,
+          `${ctx.escape(path)}<br>Git ${ctx.escape(ctx.commit.slice(0, 8))}`,
           blocks,
           '<p class="source-hint">当前页面提供索引摘要。托管项目页可以读取固定提交的完整文件。</p>',
           line,
@@ -87,9 +106,9 @@ function createSourceView(ctx) {
         return;
       }
       paintSource(
-        file.path.split('/').at(-1),
+        heading,
         `${language} · 固定提交源码`,
-        `${ctx.escape(file.path)}<br>Git ${ctx.escape(ctx.commit)} · 正在读取…`,
+        `${ctx.escape(path)}<br>Git ${ctx.escape(ctx.commit)} · 正在读取…`,
         [],
         '<p class="source-hint">正在读取固定提交中的完整文件…</p>',
       );
@@ -105,25 +124,58 @@ function createSourceView(ctx) {
             ? `<p class="source-hint">当前显示文件中包含定位行的 ${range}。</p>`
             : `<p class="source-hint">共 ${range}。</p>`;
           paintSource(
-            file.path.split('/').at(-1),
+            heading,
             `${language} · 固定提交源码`,
             `${ctx.escape(payload.path)}<br>Git ${ctx.escape(payload.commit)} · ${ctx.escape(range)}`,
             [[payload.start, payload.lines]],
             footer,
             payload.line,
           );
+          const mark = ctx.$('#source-body .sm-highlight');
+          if (mark) mark.scrollIntoView({ block: 'center' });
         })
         .catch((error) => {
           if (request !== sourceRequest) return;
           paintSource(
-            file.path.split('/').at(-1),
+            heading,
             `${language} · 读取失败`,
-            `${ctx.escape(file.path)}<br>Git ${ctx.escape(ctx.commit)}`,
+            `${ctx.escape(path)}<br>Git ${ctx.escape(ctx.commit)}`,
             [],
             `<p class="source-error">无法读取该提交的源码。${ctx.escape(error.message || '')}</p>`,
           );
         });
     }
+    function openFileCode(file, line = 1) {
+      if (!file) return;
+      openPathLine(file.path, line);
+    }
+    function openAnchor(path, line, sym = '') {
+      const key = `${path}:${line}`;
+      const bound = ctx.snapshot.intentEvidence?.[key];
+      const file = ctx.files.find((f) => f.path === path);
+      const endpoint = sourceEndpoint(path, line);
+      const extras = [];
+      if (endpoint) {
+        extras.push(ctx.button('open-path-line', `${path}:${line}`, '查看完整文件（固定提交）', 'outline'));
+      }
+      if (file) {
+        extras.push(ctx.button('find-file', file.id, '在代码城市中定位 →', 'outline'));
+      }
+      const footer = extras.length ? ctx.actions(...extras) : '';
+      if (bound) {
+        const language = fileLanguage(bound.path);
+        paintSource(
+          sym || bound.path.split('/').at(-1),
+          `${language} · 意图层证据`,
+          `${ctx.escape(bound.path)}<br>Git ${ctx.escape(ctx.commit.slice(0, 8))} · L${bound.line} · blob ${ctx.escape(bound.blob.slice(0, 8))}`,
+          bound.blocks,
+          footer,
+          bound.line,
+        );
+        return;
+      }
+      openPathLine(path, line, sym);
+    }
 
-  return { paintSource, openProof, openSymbol, openFileCode };
+  return { paintSource, openProof, openSymbol, openFileCode, openPathLine, openAnchor };
 }

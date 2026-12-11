@@ -16,6 +16,8 @@ from . import intelligence, scanning, smells
 from .agent import ATTEMPTS, Explorer, run_analysis
 from .discovery import suggested_rooms
 from .index import compiler, projects_root
+from .intent import IDENT as INTENT_IDENT
+from .intent_agent import INTENT_STAGES, run_intent_analysis, run_mechanism_rerun
 from .publication import (
     load_analysis,
     materialize,
@@ -31,6 +33,7 @@ from .traces import FIELDS, JobTrace, clean, public_item
 
 RUNNING = {"queued", "running"}
 SMELL_JOBS = ("smells", "smells-more", "smells-all")
+INTENT_JOBS = ("intent", "mechanism")
 PINNED_JOBS = ("room", "rebuild", *SMELL_JOBS)
 # The jobs that interpret a repository from its system architecture down to its directories.
 # Each step they finish is kept, so that a run cut off by a timeout or a restart is continued
@@ -40,6 +43,20 @@ FULL_JOBS = ("project", "system")
 STAGES = ("system", "review", "rooms", "smells", "release")
 KEPT = ("commit", "model", "rooms", "smells", "stage", "updated")
 COMMIT = re.compile(r"[a-f0-9]{40}")
+
+
+def well_formed_intent_draft(draft):
+    """Whether a file holds an unfinished design-intent pipeline run."""
+    return (
+        isinstance(draft, dict)
+        and isinstance(draft.get("commit"), str)
+        and bool(COMMIT.fullmatch(draft["commit"]))
+        and (draft.get("base") is None or isinstance(draft["base"], str))
+        and draft.get("stage") in INTENT_STAGES
+        and isinstance(draft.get("model"), str)
+        and isinstance(draft.get("updated"), str)
+        and isinstance(draft.get("state"), dict)
+    )
 
 
 def now():
@@ -319,7 +336,10 @@ class Projects:
                 kept = False
                 if (file.parent / "project.json").is_file():
                     try:
-                        kept = bool(self.unfinished(file.parent.name))
+                        kept = bool(
+                            self.unfinished(file.parent.name)
+                            or self.unfinished_intent(file.parent.name)
+                        )
                     except (OSError, ValueError, KeyError, TypeError):
                         kept = False  # A project this reader cannot read says so elsewhere.
                 job.update(
@@ -377,6 +397,7 @@ class Projects:
             "job": self.job(pid),
             "recentJobs": [saved(f) for f in recent],
             "unfinished": self.unfinished(pid, conf, published),
+            "intentUnfinished": self.unfinished_intent(pid, conf, published),
         }
 
     def draft(self, pid, rid):
@@ -459,6 +480,63 @@ class Projects:
             if isinstance(anchor, list) and anchor and anchor[0] == draft["commit"]:
                 path.unlink(missing_ok=True)
 
+    def intent_draft(self, pid, rid):
+        """The unfinished design-intent pipeline state of a repository, or None."""
+        if not (isinstance(rid, str) and re.fullmatch(r"[a-z0-9-]{1,80}", rid)):
+            return None
+        path = self.home(pid) / "drafts" / (rid + ".intent.json")
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        place = str(path)
+        key = (info.st_mtime_ns, info.st_size)
+        cached = self.drafts.get(place)
+        if cached is None or cached[0] != key:
+            try:
+                data = saved(path)
+            except (OSError, ValueError):
+                return None
+            cached = (key, data if well_formed_intent_draft(data) else None)
+            self.drafts[place] = cached
+        return cached[1]
+
+    def drop_intent_draft(self, pid, rid):
+        """Forget the unfinished design-intent pipeline of a repository."""
+        home = self.home(pid)
+        (home / "drafts" / (rid + ".intent.json")).unlink(missing_ok=True)
+        self.drafts.clear()
+
+    def unfinished_intent(self, pid, conf=None, publication=None):
+        """Design-intent pipelines cut off mid-run that can be resumed per stage / per mechanism."""
+        conf = conf or self.conf(pid)
+        publication = publication or self.publication(pid)
+        rows = []
+        for repo in conf["repos"]:
+            draft = self.intent_draft(pid, repo["id"])
+            if not draft or not self.on_base(draft, publication["repos"].get(repo["id"])):
+                continue
+            st = draft["state"]
+            planned = (st.get("classify") or {}).get("plannedMechanisms") or []
+            done_mechs = st.get("mechanisms") or {}
+            step = st.get("step") if isinstance(st.get("step"), dict) else None
+            rows.append(
+                {
+                    "repo": repo["id"],
+                    "name": repo["name"],
+                    "commit": draft["commit"],
+                    "model": draft["model"],
+                    "stage": draft["stage"],
+                    "updated": draft["updated"],
+                    "focus": st.get("focus") or "",
+                    "completedMechanisms": len(done_mechs),
+                    "totalMechanisms": len(planned),
+                    "currentMechanism": st.get("currentMechanism"),
+                    "calls": step.get("calls") if step else None,
+                }
+            )
+        return rows
+
     @staticmethod
     def indexed(snap, prev, shapes):
         """The facts of ``snap``, with the interpretation it goes on with when it follows
@@ -525,6 +603,7 @@ class Projects:
                         # Removed, or with another address or branch (which is another ID):
                         # nothing of its interrupted analysis applies.
                         self.drop_draft(pid, repo["id"])
+                        self.drop_intent_draft(pid, repo["id"])
             else:
                 pid = slug(name) + "-" + uuid.uuid4().hex[:8]
             require(self.job(pid)["state"] not in RUNNING, "当前任务还在运行")
@@ -638,9 +717,14 @@ class Projects:
             "imports": len(payload["statements"]),
             "files": payload["indexed"]
             + payload["frontendIndexed"]
+            + payload.get("goIndexed", 0)
             + payload.get("sourceOnly", 0),
             "floors": len(payload["packageAnalysis"]["floors"]),
             "proofs": len(payload["evidence"]),
+            "hasIntent": bool(payload.get("intent")),
+            "mechanisms": len(payload["intent"]["mechanisms"])
+            if payload.get("intent")
+            else 0,
         }
 
     def folder(self, pid, rid, version):
@@ -801,16 +885,34 @@ class Projects:
             "truncated": len(visible) != len(lines),
         }
 
-    def start(self, pid, kind, rid=None, room=None, expected=None, resume=True):
+    def start(
+        self,
+        pid,
+        kind,
+        rid=None,
+        room=None,
+        expected=None,
+        resume=True,
+        focus=None,
+        mechanism=None,
+    ):
         with self.lock:
             conf = self.conf(pid)
             ids = {r["id"] for r in conf["repos"]}
             require(
-                kind in ("clone", "project", "system", *PINNED_JOBS),
+                kind in ("clone", "project", "system", *PINNED_JOBS, *INTENT_JOBS),
                 "未知任务类型",
             )
             require(type(resume) is bool, "继续标志无效")
             require(kind in ("clone", "project") or rid in ids, "此仓库未配置在项目中")
+            if focus is not None:
+                require(
+                    isinstance(focus, str) and len(focus.strip()) <= 400,
+                    "关注点说明最多 400 字",
+                )
+                focus = focus.strip()
+            else:
+                focus = ""
             if kind == "room":
                 require(
                     isinstance(room, str)
@@ -819,13 +921,31 @@ class Projects:
                     and ".." not in room.split("/"),
                     "无效目录",
                 )
-            if kind in PINNED_JOBS:
+            if kind in PINNED_JOBS or kind == "mechanism":
                 rec = self.publication(pid)["repos"].get(rid)
                 require(rec, "请先完成项目分析")
                 require(
                     expected == rec["version"]
                     or (not expected and kind != "smells-all"),
                     "页面快照已更新，请刷新后重新分析。",
+                )
+            if kind == "intent" and expected:
+                rec = self.publication(pid)["repos"].get(rid)
+                require(
+                    rec and expected == rec["version"],
+                    "页面快照已更新，请刷新后重新分析。",
+                )
+            if kind == "mechanism":
+                require(
+                    isinstance(mechanism, str) and bool(INTENT_IDENT.fullmatch(mechanism)),
+                    "无效机制 ID",
+                )
+                rec = self.publication(pid)["repos"].get(rid)
+                doc = saved(self.folder(pid, rid, rec["version"]) / "analysis.json")
+                mechs = (doc.get("intent") or {}).get("mechanisms") or []
+                require(
+                    any(m.get("id") == mechanism for m in mechs),
+                    f"当前快照的设计意图中找不到机制：{mechanism}",
                 )
             require(self.job(pid)["state"] not in RUNNING, "项目已有任务在运行")
             cfg = None if kind == "clone" else self.relay.config()
@@ -834,8 +954,8 @@ class Projects:
             if previous.get("trace"):
                 metadata = {
                     k: previous[k]
-                    for k in ("id", "kind", "started", "state", "room")
-                    if k in previous
+                    for k in ("id", "kind", "started", "state", "room", "mechanism", "focus")
+                    if k in previous and previous[k] is not None
                 }
                 atomic(
                     self.home(pid) / "traces" / (previous["id"] + ".meta.json"),
@@ -845,6 +965,8 @@ class Projects:
                 "room": room if kind == "room" else None,
                 "repo": rid,
                 "version": expected,
+                "focus": focus if kind == "intent" and focus else None,
+                "mechanism": mechanism if kind == "mechanism" else None,
                 "id": uuid.uuid4().hex,
                 "state": "queued",
                 "kind": kind,
@@ -857,12 +979,14 @@ class Projects:
             atomic(self.home(pid) / "job.json", json_bytes(job))
             threading.Thread(
                 target=self._run,
-                args=(conf, job.copy(), cfg, rid, room, resume),
+                args=(conf, job.copy(), cfg, rid, room, resume, focus, mechanism),
                 daemon=True,
             ).start()
             return job
 
-    def _run(self, conf, job, cfg, rid, room, resume=True):
+    def _run(
+        self, conf, job, cfg, rid, room, resume=True, focus="", mechanism=None
+    ):
         pid = conf["id"]
         home = self.home(pid)
         kind = job["kind"]
@@ -959,7 +1083,7 @@ class Projects:
                 if kind == "clone":
                     continue
                 before = records.get(key)
-                if kind in PINNED_JOBS:
+                if kind in PINNED_JOBS or kind == "mechanism" or (kind == "intent" and before):
                     rev = before["commit"]
                 else:
                     progress(f"{label} · 获取分支提交")
@@ -980,6 +1104,32 @@ class Projects:
                 # when it still applies. A new start discards it together with the smell
                 # batches reviewed for its commit.
                 kept = None
+                intent_resume = None
+                if kind == "intent":
+                    idraft = self.intent_draft(pid, key)
+                    if idraft is None:
+                        self.drop_intent_draft(pid, key)
+                    elif not resume:
+                        self.drop_intent_draft(pid, key)
+                        progress(f"{label} · 已丢弃上次未完成的设计意图进度，从头生成")
+                    elif self.on_base(idraft, before):
+                        rev = idraft["commit"]
+                        intent_resume = idraft["state"]
+                        done_cnt = len(intent_resume.get("mechanisms") or {})
+                        total_cnt = len(
+                            (intent_resume.get("classify") or {}).get("plannedMechanisms") or []
+                        )
+                        part = (
+                            f"已完成 {done_cnt}/{total_cnt} 条机制，"
+                            if total_cnt
+                            else ""
+                        )
+                        progress(
+                            f"{label} · 继续 {rev[:8]} 上未完成的设计意图：{part}从 {idraft['stage']} 阶段继续"
+                        )
+                    else:
+                        self.drop_intent_draft(pid, key)
+                        progress(f"{label} · 上次未完成的设计意图进度已不适用，从头生成")
                 if kind in FULL_JOBS:
                     draft = self.draft(pid, key)
                     if draft is None:
@@ -998,11 +1148,11 @@ class Projects:
                 if kept is None:
                     snap = Snapshot(dest, rev)
                     progress(
-                        f"{label} · {snap.commit[:8]} · 建立多语言源码清单与 Python / TS / JS 导入索引"
+                        f"{label} · {snap.commit[:8]} · 建立多语言源码清单与 Python / TS / JS / Go 导入索引"
                     )
                     same = before and before["commit"] == snap.commit
                     prev = self.folder(pid, key, before["version"]) if same else None
-                    shapes = None if kind == "room" else []
+                    shapes = None if kind in ("room", *INTENT_JOBS) else []
                     doc, baseline, facts = self.indexed(snap, prev, shapes)
                     previous = doc.get("smellReport")
                     if all_remaining and previous:
@@ -1065,7 +1215,48 @@ class Projects:
                 if not baseline and not same:
                     doc["name"] = spec["name"]
                 call.rounds = 0
-                if kind == "room":
+                if kind == "intent":
+                    base_ver = before["version"] if same else None
+
+                    def keep_intent(st, snap=snap, base_ver=base_ver, key=key):
+                        atomic(
+                            home / "drafts" / (key + ".intent.json"),
+                            json_bytes(
+                                {
+                                    "commit": snap.commit,
+                                    "base": base_ver,
+                                    "model": cfg["model"],
+                                    "stage": st.get("stage", "facts"),
+                                    "updated": now(),
+                                    "state": st,
+                                }
+                            ),
+                        )
+
+                    run_intent_analysis(
+                        snap,
+                        facts,
+                        doc,
+                        cfg["model"],
+                        call,
+                        provider=PROVIDER,
+                        focus=focus,
+                        resume=intent_resume,
+                        keep=keep_intent,
+                        progress=lambda m, lbl=label: progress(f"{lbl} · {m}"),
+                    )
+                elif kind == "mechanism":
+                    run_mechanism_rerun(
+                        snap,
+                        facts,
+                        doc,
+                        cfg["model"],
+                        call,
+                        mechanism,
+                        provider=PROVIDER,
+                        progress=lambda m, lbl=label: progress(f"{lbl} · {m}"),
+                    )
+                elif kind == "room":
                     progress(f"{label} · 解读 {room or '/'} 的直接成员与职责")
                     run_analysis(snap, facts, doc, cfg["model"], room, call, PROVIDER)
                 elif not review_only:
@@ -1230,8 +1421,11 @@ class Projects:
                 return
             if kind == "project":
                 records = {r["id"]: records[r["id"]] for r in conf["repos"]}
-            if kind in ("room", *SMELL_JOBS):
-                view = {k: old[k] for k in ("summary", "edges")}
+            if kind in ("room", *SMELL_JOBS, *INTENT_JOBS):
+                if old.get("summary"):
+                    view = {k: old[k] for k in ("summary", "edges")}
+                else:
+                    view = intelligence.overview(conf["name"], payloads, None)
             else:
                 label = "项目架构"
                 progress("汇总项目，核对跨仓关系的两侧依据")
@@ -1247,6 +1441,7 @@ class Projects:
             # nothing to continue either: it moved the publication the analysis started from.
             for key in payloads:
                 self.drop_draft(pid, key)
+                self.drop_intent_draft(pid, key)
             if journal is not None:
                 shutil.rmtree(journal.directory, ignore_errors=True)
             # The release makes the versions behind it history; keep a bounded amount of it.
@@ -1255,6 +1450,10 @@ class Projects:
             progress(
                 "整仓候选已全部复核，结果已发布。"
                 if kind == "smells-all"
+                else "设计意图校验通过，已发布架构视图。"
+                if kind == "intent"
+                else "单条机制已重跑并校验通过，架构视图已更新。"
+                if kind == "mechanism"
                 else "校验通过，已发布架构视图。",
                 "done",
             )
@@ -1323,6 +1522,15 @@ class Projects:
                 "env",
                 "stage",
                 "smell",
+                "intentStage",
+                "mechanism",
+                "intentStep",
+                "concept",
+                "topic",
+                "decision",
+                "table",
+                "fromTable",
+                "toTable",
                 "label",
             )
         }

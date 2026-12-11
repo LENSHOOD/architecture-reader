@@ -173,6 +173,96 @@ def overview(name, payloads, call):
             prompt += "\n请修正输出：" + str(exc)[:200]
 
 
+def intent_context(data, pick):
+    """Return a concise summary and anchor keys for the current intent-view selection."""
+    intent = data.get("intent")
+    if not isinstance(intent, dict) or pick.get("view") != "intent":
+        return None, []
+    summary = {}
+    anchors = []
+
+    def push(item):
+        if isinstance(item, dict) and item.get("p") and item.get("l"):
+            anchors.append(f"{item['p']}:{item['l']}")
+
+    mechs = {m["id"]: m for m in intent.get("mechanisms", [])}
+    concepts = {c["id"]: c for c in intent.get("concepts", [])}
+    if cid := pick.get("concept"):
+        if concept := concepts.get(cid):
+            summary["concept"] = {"id": cid, "name": concept["name"], "job": concept["job"]}
+            for part in concept.get("parts", []):
+                anchors.append(f"{part['door']}:{part['l']}")
+    if mid := pick.get("mechanism"):
+        if mech := mechs.get(mid):
+            summary["mechanism"] = {"id": mid, "title": mech["title"], "question": mech["question"]}
+            step_no = pick.get("intentStep")
+            step = next(
+                (s for s in mech.get("steps", []) if str(s["n"]) == str(step_no)),
+                None,
+            )
+            if step:
+                summary["step"] = {
+                    "n": step["n"],
+                    "title": step["title"],
+                    "does": step.get("does", ""),
+                }
+                for ev in step.get("evidence", []):
+                    push(ev)
+    if tid := pick.get("topic"):
+        topic = next(
+            (t for t in (intent.get("crosscut") or {}).get("topics", []) if t["id"] == tid),
+            None,
+        )
+        if topic:
+            summary["topic"] = {"id": tid, "title": topic["title"]}
+            for item in topic.get("items", [])[:4]:
+                for ev in item.get("ev", []):
+                    push(ev)
+    if did := pick.get("decision"):
+        dec = next(
+            (d for d in (intent.get("decisions") or {}).get("list", []) if d["id"] == did),
+            None,
+        )
+        if dec:
+            summary["decision"] = {"id": did, "t": dec["t"], "alt": dec["alt"]}
+            for ev in dec.get("ev", []):
+                push(ev)
+    if tbl := pick.get("table"):
+        graph = intent.get("graph") or {}
+        table = next((t for t in graph.get("tables", []) if t["name"] == tbl), None)
+        if table:
+            summary["table"] = {"name": tbl, "owner": table["owner"]}
+            push(table.get("at"))
+            for rel in graph.get("rels", []):
+                if rel["a"] == tbl or rel["b"] == tbl:
+                    push(rel.get("at"))
+                    for ev in rel.get("ev", []):
+                        push(ev)
+    # A line of the global map: the relation between two of its tables.
+    from_table, to_table = pick.get("fromTable"), pick.get("toTable")
+    if from_table and to_table:
+        graph = intent.get("graph") or {}
+        tables = {t["name"]: t for t in graph.get("tables", [])}
+        rel = next(
+            (r for r in graph.get("rels", []) if r["a"] == from_table and r["b"] == to_table),
+            None,
+        )
+        if rel:
+            summary["relation"] = {
+                "from": from_table,
+                "to": to_table,
+                "column": rel["t"],
+                "foreignKey": rel["fk"],
+                "owners": [tables[name].get("owner") for name in (from_table, to_table)],
+            }
+            for name in (from_table, to_table):
+                push(tables[name].get("at"))
+            push(rel.get("at"))
+            for ev in rel.get("ev") or []:
+                push(ev)
+    return summary or None, list(dict.fromkeys(anchors))
+
+
 def chat(
     project,
     repos,
@@ -251,6 +341,23 @@ def chat(
                 (r for r in dict.fromkeys(refs) if r in data["evidence"]), 7
             )
         ]
+        selected_intent, intent_keys = intent_context(data, pick)
+        intent_ev = data.get("intentEvidence") or {}
+        for idx, key in enumerate(islice((k for k in intent_keys if k in intent_ev), 6), 1):
+            ev = intent_ev[key]
+            first, lines = ev["blocks"][0]
+            samples.append(
+                add(
+                    rid,
+                    {
+                        "ref": f"intent-{idx}",
+                        "path": ev["path"],
+                        "first": first,
+                        "lines": [s[:220] for s in lines[:12]],
+                    },
+                    ev["blob"],
+                )
+            )
 
         def add_sample(s, samples=samples, rid=rid, snap=snap):
             if s:
@@ -293,6 +400,7 @@ def chat(
                     for k in ("kind", "signal", "origins", "observation", "impact", "action")
                     if k in finding
                 },
+                **({"selectedIntent": selected_intent} if selected_intent else {}),
                 "roleGroups": [g["name"] for g in floor.get("groups", [])],
                 "deps": deps,
                 "sources": samples,

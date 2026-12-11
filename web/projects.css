@@ -151,6 +151,13 @@
   margin-left: 12px;
   white-space: nowrap;
 }
+.p-repo-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
 .p-job,
 .p-blank {
   padding: 13px 15px;

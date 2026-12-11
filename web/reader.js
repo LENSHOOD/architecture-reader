@@ -126,7 +126,7 @@
   );
   const semantics = createFloorSemantics(floorIndex, snapshot.packageAnalysis);
   const packages = [...new Set(files.map((f) => f.pkg).filter(Boolean))].sort();
-  const labels = { map: '系统架构', deps: '架构依赖', city: '代码城市', smells: '代码异味' };
+  const labels = { intent: '设计意图', map: '系统架构', deps: '架构依赖', city: '代码城市', smells: '代码异味' };
   const ownerOf = (pkg) =>
     pkg && Object.keys(nodes).find((id) => nodes[id].pkg === pkg);
   const levelOf = (id) =>
@@ -201,8 +201,9 @@
     ids.length ? section('源码依据', refs(ids)) : '';
   const tag = (text) => `<span class="eyebrow">${escape(text)}</span>`;
   const total = (rows) => rows.reduce((sum, row) => sum + row.rloc, 0);
+  // An interpretation that carries a design intent opens on it: it is the reading order everything else hangs on.
   const defaults = () => ({
-    view: snapshot.model ? 'map' : 'deps',
+    view: snapshot.intent ? 'intent' : snapshot.model ? 'map' : 'deps',
     level: 1,
     smell: '', smellMode: '', smellPath: '', smellKind: '',
     smellLayout: 'map', smellPage: 0, smellHit: '', smellCandidate: '', smellVerdict: 'all',
@@ -385,6 +386,9 @@
     const view = params.get('view');
     if (Object.hasOwn(labels, view)) state.view = view;
     if (view === 'smells') smellView.load(state, params);
+    // The intent view exists only where the interpretation carries a design intent.
+    if (state.view === 'intent' && !intentView.hasData()) state.view = defaults().view;
+    if (state.view === 'intent') intentView.load(params);
     if (Object.hasOwn(environments, params.get('env')))
       state.env = params.get('env');
     const requestedLevel = Number(params.get('level'));
@@ -403,7 +407,9 @@
       Object.assign(state, { node: '', level: 3 });
     const edge = params.get('edge');
     if (level().edges.includes(edge)) state.edge = edge;
+    // The scenario's step count belongs to the map view; the intent view keeps a step of its own in the same name.
     if (
+      state.view !== 'intent' &&
       state.level === 2 &&
       environments[state.env]?.steps.some((s) => s.id === params.get('stage'))
     )
@@ -413,6 +419,7 @@
     if (cityView.groups.has(params.get('area'))) state.area = params.get('area');
     const step = Number(params.get('step'));
     if (
+      state.view !== 'intent' &&
       params.has('step') &&
       Number.isInteger(step) &&
       step >= 1 &&
@@ -518,6 +525,8 @@
     if (selectedFile()) p.set('file', selectedFile().path);
     const r = relations[state.relation];
     if (r) p.set('link', `${r.from}~${r.to}`);
+    // Last, so that the page and step of the intent view win over parameters of the same name.
+    if (state.view === 'intent') intentView.save(p);
     const next = new URL(location.href);
     next.hash = p.toString();
     // A scanner ordinal and a candidate's review status both belong to one publication.
@@ -527,6 +536,15 @@
       if (replace) history.replaceState(null, '', next);
       else history.pushState(null, '', next);
     }
+  }
+  // A link may name one line of one file: `#view=city&file=<path>&line=<n>`. The address is read here, each
+  // time it arrives; the next move in the page writes the address without the line, as no view keeps one selected.
+  function openLinkedLine() {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const line = Number(params.get('line'));
+    if (params.get('view') !== 'city' || !Number.isInteger(line) || line < 1) return;
+    const file = files.find((f) => f.path === params.get('file'));
+    if (file) sourceView.openPathLine(file.path, line);
   }
   function resetCamera() {
     Object.assign(camera, { angle: 0.55, zoom: 1, panX: 0, panY: 0 });
@@ -617,6 +635,7 @@
     model,
     nodes,
     number,
+    openAnchor: (path, line, sym) => sourceView.openAnchor(path, line, sym),
     ownerOf,
     packages,
     panel,
@@ -637,6 +656,8 @@
     selectedFile,
     snapshot,
     source,
+    syncAssistant: () => assistant.sync(),
+    syncRoute: saveRoute,
     tag,
     total,
     viewButton,
@@ -645,6 +666,7 @@
   const finderView = createFinderView(ctx);
   const cityView = createCityView(ctx);
   const curatedView = createCuratedView(ctx);
+  const intentView = createIntentView(ctx);
   // The diagram calls the curated walkthrough; its context extends the shared one.
   const mapView = createMapView(Object.assign(Object.create(ctx), curatedView));
   const floorReader = createFloorReader({
@@ -678,6 +700,14 @@
     current: () => state, refresh: render, replaceRoute: () => saveRoute(true), canEnterRoom: (room) => floorIndex.tree.has(room),
   });
   const assistant = ArchitectureAgent.setup(() => {
+    if (state.view === 'intent') {
+      // The intent view keeps its own state; it says what page and what selection the question is about.
+      return {
+        ...snapshot.workspace,
+        reviewRemaining: smellView.remaining,
+        selection: intentView.context(),
+      };
+    }
     if (state.view === 'smells') {
       return { ...snapshot.workspace, reviewRemaining: smellView.remaining, selection: smellView.context(state) };
     }
@@ -734,6 +764,7 @@
     if (state.view === 'deps') mount = floorReader.draw(state);
     if (state.view === 'city') cityView.draw();
     if (state.view === 'smells') smellView.draw(state);
+    if (state.view === 'intent') mount = intentView.draw();
     assistant.sync();
     document.title = `${$('#title').textContent} · ${repoName} 架构阅读器`;
   }
@@ -756,7 +787,7 @@
       sourceView.paintSource(
         '当前分析快照',
         `架构阅读器 ${snapshot.readerVersion}`,
-        `<p>${escape(repoName)} · Git <code>${escape(commit)}</code></p><p>Python ${number(snapshot.indexed)} 个文件，TypeScript / JavaScript ${number(snapshot.frontendIndexed)} 个文件。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件仅提供源码、规模与扫描证据。` : ''}解析到 ${number(snapshot.statements.length)} 处直接导入。</p><p>${Object.keys(p.floors).length} 个目录有职责解读，${Object.keys(evidence).length} 条证据已定位到 Git blob。</p><p>城市指标 ${metric} · ${metric === 'RLOC' ? '此提交的 CodeCharta 导出' : '非空源码行，包含注释'}</p>${runs ? `<h3>模型分析记录</h3>${runs}` : ''}${skipped.length ? `<details open><summary>按目录名跳过的源码文件 · ${number(skipped.reduce((sum, [, count]) => sum + count, 0))}</summary><p>${skipped.map(([name, count]) => `<code>${escape(name)}</code> · ${number(count)}`).join('　')}</p><p>这些目录名在任意深度都被排除，因为它们通常放依赖、构建产物或测试。确属源码的目录可以在运行阅读器前设置 <code>ARCHREADER_KEEP_DIRS=目录1,目录2</code> 保留。</p></details>` : ''}${issues.length ? `<details><summary>跳过的文件 · ${issues.length}</summary>${issues.map(([path, reason]) => `<p>${escape(path)} · ${escape(reason)}</p>`).join('')}</details>` : ''}`,
+        `<p>${escape(repoName)} · Git <code>${escape(commit)}</code></p><p>Python ${number(snapshot.indexed)} 个文件，TypeScript / JavaScript ${number(snapshot.frontendIndexed)} 个文件${snapshot.goIndexed ? `，Go ${number(snapshot.goIndexed)} 个文件` : ''}。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 个其他语言文件仅提供源码、规模与扫描证据。` : ''}解析到 ${number(snapshot.statements.length)} 处直接导入。</p><p>${Object.keys(p.floors).length} 个目录有职责解读，${Object.keys(evidence).length} 条证据已定位到 Git blob。</p><p>城市指标 ${metric} · ${metric === 'RLOC' ? '此提交的 CodeCharta 导出' : '非空源码行，包含注释'}</p>${runs ? `<h3>模型分析记录</h3>${runs}` : ''}${skipped.length ? `<details open><summary>按目录名跳过的源码文件 · ${number(skipped.reduce((sum, [, count]) => sum + count, 0))}</summary><p>${skipped.map(([name, count]) => `<code>${escape(name)}</code> · ${number(count)}`).join('　')}</p><p>这些目录名在任意深度都被排除，因为它们通常放依赖、构建产物或测试。确属源码的目录可以在运行阅读器前设置 <code>ARCHREADER_KEEP_DIRS=目录1,目录2</code> 保留。</p></details>` : ''}${issues.length ? `<details><summary>跳过的文件 · ${issues.length}</summary>${issues.map(([path, reason]) => `<p>${escape(path)} · ${escape(reason)}</p>`).join('')}</details>` : ''}`,
         [],
       );
       return;
@@ -768,6 +799,15 @@
       const file = files[fileId];
       const symbol = Number.isInteger(symbolIndex) ? file?.symbols[symbolIndex] : null;
       return sourceView.openFileCode(file, symbol?.[1] || 1);
+    }
+    // The whole file a cited line is in, at the pinned commit. It is named by its path, as a document or a
+    // migration is not in the index: `<path>:<line>`.
+    if (action === 'open-path-line') {
+      const text = String(value);
+      const cut = text.lastIndexOf(':');
+      const line = Number(text.slice(cut + 1));
+      sourceView.openPathLine(text.slice(0, cut), Number.isInteger(line) && line >= 1 ? line : 1);
+      return;
     }
     if (action === 'proof') {
       sourceView.openProof(value);
@@ -826,9 +866,17 @@
         break;
       case 'view':
         if (!Object.hasOwn(labels, value)) return;
+        if (value === 'intent' && !intentView.hasData()) return;
         if (value === 'deps') changeLevel(4);
         else state.view = value;
         break;
+      // A search result of the intent view: `<concept|mechanism|topic|decision|table>:<id>`.
+      case 'find-intent': {
+        const cut = value.indexOf(':');
+        if (cut < 0 || !intentView.jump(value.slice(0, cut), value.slice(cut + 1))) return;
+        state.view = 'intent';
+        break;
+      }
       case 'level':
         changeLevel(Number(value));
         break;
@@ -1179,6 +1227,8 @@
   window.matchMedia('(max-width: 540px)').addEventListener('change', () => {
     if (state.view === 'map') render();
   });
+  // The intent view is offered only where the interpretation carries one.
+  for (const b of document.querySelectorAll('[data-view="intent"]')) b.hidden = !intentView.hasData();
   window.addEventListener('hashchange', () => {
     if (source.open) source.close();
     if (finder.open) finder.close();
@@ -1186,9 +1236,11 @@
     floorReader.reset();
     loadRoute();
     render();
+    openLinkedLine();
   });
   loadRoute();
   render();
+  openLinkedLine();
   loadObjectIndex();
   const linkedProof = new URLSearchParams(location.search).get('proof');
   if (linkedProof && Object.hasOwn(evidence, linkedProof))

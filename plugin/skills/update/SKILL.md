@@ -13,4 +13,6 @@ The project page and the repository update dialog expose the same live execution
 
 For a code smell review on a published repository, add `--repo REPO_ID` and select `--smells first` for a new sample or `--smells next` for the next sample. When the user asks to review all remaining candidates, use `--smells all` once. It reviews the pinned repository in batches and saves each validated batch. Repeat the same command after an interruption to resume. Report the counts of candidates, completed reviews and evidence-backed findings.
 
+For a design-intent analysis (the eight mechanism-first pages), add `--repo REPO_ID --intent` and optionally `--focus "FEATURE"` to order generation priority without omitting anything from the full feature inventory. Each completed stage and each completed mechanism is saved to `drafts/`, so repeating `--intent` after a timeout resumes only the unfinished mechanism; pass `--restart` only when the user asks to start over. To re-trace a single mechanism on an already published intent snapshot, use `--repo REPO_ID --mechanism MECHANISM_ID`.
+
 For multi-language reviews, name the scan engines that contributed evidence. Trace an accepted finding to the reported rule and its Git source range, and include unavailable engines when reporting coverage.

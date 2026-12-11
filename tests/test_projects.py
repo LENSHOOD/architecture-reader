@@ -10,8 +10,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from archreader.projects import Projects, kept_step
+from archreader.publication import initial
+from test_intent import smallest_intent
 from archreader.relay import ModelError, Relay
-from archreader.store import ReaderError, atomic, json_bytes, saved
+from archreader.store import ReaderError, Snapshot, atomic, json_bytes, saved
 
 
 def run_git(repo, *args):
@@ -395,6 +397,39 @@ class ProjectFlow(unittest.TestCase):
         with self.assertRaisesRegex(ReaderError, "源码行号超出"):
             self.app.source_file(pid, rid, version, "app/api.py", 99)
 
+    def test_chat_keeps_the_selection_of_the_intent_page(self):
+        pid = self.make()
+        self.app.start(pid, "project")
+        self.assertEqual(self.wait(pid)["state"], "done")
+        pub = self.app.publication(pid)
+        rid, record = next(iter(pub["repos"].items()))
+        picked = {
+            "view": "intent",
+            "intentStage": "4",
+            "mechanism": "submit",
+            "intentStep": "2",
+            "concept": "ui",
+            "topic": "once",
+            "decision": "table-queue",
+            "table": "orders",
+            "fromTable": "queue_jobs",
+            "toTable": "orders",
+            "label": "设计意图 · 机制",
+        }
+        self.app.ask(
+            pid,
+            {
+                "repo": rid,
+                "version": record["version"],
+                "question": "这一步为什么这样做？",
+                "selection": {**picked, "junk": "left out", "from": "left out too"},
+            },
+        )
+        card = self.chat_rounds[-1]["repos"][0]
+        self.assertEqual(card["selection"], picked)
+        # This publication carries no intent, so there is nothing of it to tell the model.
+        self.assertNotIn("selectedIntent", card)
+
     def test_chat_records_only_observed_per_turn_activity(self):
         pid = self.make()
         self.app.start(pid, "project")
@@ -718,6 +753,53 @@ class ProjectFlow(unittest.TestCase):
         with self.assertRaisesRegex(ReaderError, "不存在"):
             app.seed(self.root / "missing")
         self.assertEqual([p.name for p in (self.root / "seeded").iterdir()], [project["id"]])
+
+    def test_an_intent_in_a_curated_baseline_is_published_and_kept_by_later_jobs(self):
+        # The baseline carries the design-intent layer beside the interpretation it was reviewed with.
+        snapshot = Snapshot(self.sources[0], "HEAD")
+        baseline = self.root / "profile"
+        baseline.mkdir()
+        (baseline / "analysis.json").write_text(
+            json.dumps({**initial(snapshot, "client"), "intent": smallest_intent()}),
+            encoding="utf8",
+        )
+        env = {"ARCHREADER_PROFILE": str(baseline)}
+        with patch.dict(os.environ, env):
+            pid = self.app.save(
+                None, {"name": "柜台", "repos": [{"source": str(self.sources[0])}]}
+            )["id"]
+            self.assertEqual(self.wait(pid)["state"], "done")
+            self.assertEqual(self.app.publication(pid)["repos"], {})
+            for round_no in (1, 2):
+                self.app.start(pid, "project")
+                job = self.wait(pid)
+                self.assertEqual(job["state"], "done", job.get("message"))
+                (rid, record), = self.app.publication(pid)["repos"].items()
+                payload = saved(self.app.folder(pid, rid, record["version"]) / "payload.json")
+                self.assertIsNotNone(payload["model"])
+                self.assertEqual(payload["commit"], snapshot.commit)
+                self.assertEqual(payload["intent"]["mechanisms"][0]["title"], "卖一件")
+        # Without the baseline the same repository publishes without an intent.
+        with patch.dict(os.environ, {"ARCHREADER_PROFILE": ""}):
+            other = self.app.save(
+                None, {"name": "无基线", "repos": [{"source": str(self.sources[0])}]}
+            )["id"]
+            self.assertEqual(self.wait(other)["state"], "done")
+            self.app.start(other, "project")
+            self.assertEqual(self.wait(other)["state"], "done")
+            (rid, record), = self.app.publication(other)["repos"].items()
+            payload = saved(self.app.folder(other, rid, record["version"]) / "payload.json")
+            self.assertNotIn("intent", payload)
+        # A reviewed intent belongs to the commit it was read on. The next commit starts over.
+        (self.sources[0] / "app/api.py").write_text("def orders():\n    return ['one']\n")
+        run_git(self.sources[0], "commit", "-am", "one order")
+        with patch.dict(os.environ, env):
+            self.app.start(pid, "project")
+            self.assertEqual(self.wait(pid)["state"], "done", self.app.job(pid).get("message"))
+            (rid, record), = self.app.publication(pid)["repos"].items()
+            moved = saved(self.app.folder(pid, rid, record["version"]) / "payload.json")
+            self.assertEqual(moved["commit"], run_git(self.sources[0], "rev-parse", "HEAD"))
+            self.assertNotIn("intent", moved)
 
     def test_credential_stays_server_side_and_origin_scoped(self):
         settings = self.app.relay.public()

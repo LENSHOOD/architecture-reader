@@ -646,7 +646,20 @@ def interpret(
             if isinstance(result, dict):
                 previous = {
                     k: result[k]
-                    for k in ("nodes", "edges", "groups", "delivery")
+                    for k in (
+                        "nodes",
+                        "edges",
+                        "groups",
+                        "delivery",
+                        "rows",
+                        "plannedMechanisms",
+                        "steps",
+                        "concepts",
+                        "inside",
+                        "crosscut",
+                        "decisions",
+                        "roles",
+                    )
                     if k in result
                 }
                 feedback.append("上一轮候选：" + json_bytes(previous).decode()[:2200])

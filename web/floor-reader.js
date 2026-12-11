@@ -830,7 +830,7 @@ function createFloorReader({
         ),
       );
     }
-    const scope = `<details class="fp-method"${node.path ? '' : ' open'}><summary>索引范围与计数</summary><p>${number(snapshot.indexed)} 个 Python 实现文件，${number(snapshot.frontendIndexed)} 个 TypeScript / JavaScript 源文件。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 份其他语言源码可用来审阅异味，其包依赖尚未建模。` : ''}仅统计解析到仓库内目标文件的静态 import。测试、动态加载、HTTP 调用和运行次数均在本图口径之外。</p><p>同一条语句导入同一房间的多个名字或文件，在这条有向线上计为一处。进入房间后按实际目标重新聚合。</p></details>`;
+    const scope = `<details class="fp-method"${node.path ? '' : ' open'}><summary>索引范围与计数</summary><p>${number(snapshot.indexed)} 个 Python 实现文件，${number(snapshot.frontendIndexed)} 个 TypeScript / JavaScript 源文件${snapshot.goIndexed ? `，${number(snapshot.goIndexed)} 个 Go 实现文件` : ''}。${snapshot.sourceOnly ? `另有 ${number(snapshot.sourceOnly)} 份其他语言源码可用来审阅异味，其包依赖尚未建模。` : ''}仅统计解析到仓库内目标文件的静态 import。测试、动态加载、HTTP 调用和运行次数均在本图口径之外。</p><p>同一条语句导入同一房间的多个名字或文件，在这条有向线上计为一处。进入房间后按实际目标重新聚合。</p></details>`;
     const type = !node.path
       ? snapshot.name
       : node.file

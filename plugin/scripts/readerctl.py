@@ -21,6 +21,19 @@ def main():
         choices=["first", "next", "all"],
         help="复核首批、下一批或全部剩余异味候选",
     )
+    scope.add_argument(
+        "--intent",
+        action="store_true",
+        help="为指定仓库生成或更新设计意图（九步有界流水线）",
+    )
+    scope.add_argument(
+        "--mechanism",
+        help="固定在当前快照，仅重跑设计意图中的单条机制 ID",
+    )
+    p.add_argument(
+        "--focus",
+        help="读者关注点（仅用于 --intent 排生成优先级，不影响全量功能清点）",
+    )
     p.add_argument("--wait", action="store_true")
     p.add_argument(
         "--restart",
@@ -65,6 +78,9 @@ def main():
                         "job": x["job"]["state"],
                         "repos": [r["id"] for r in x["repos"]],
                         "unfinished": [r["repo"] for r in x.get("unfinished", [])],
+                        "intentUnfinished": [
+                            r["repo"] for r in x.get("intentUnfinished", [])
+                        ],
                     }
                     for x in projects
                 ],
@@ -79,26 +95,35 @@ def main():
     if args.action == "status":
         print(json.dumps(conf, ensure_ascii=False, indent=2))
         return
-    if (args.room is not None or args.smells) and not args.repo:
-        p.error("目录和异味复核需要 --repo")
-    job = api(
-        resource + "/jobs",
-        {
-            "kind": {"first": "smells", "next": "smells-more", "all": "smells-all"}[
-                args.smells
-            ]
-            if args.smells
-            else "room"
-            if args.room is not None
-            else "system"
-            if args.repo
-            else "project",
-            "repo": args.repo,
-            "version": conf["published"]["repos"].get(args.repo, {}).get("version"),
-            "room": "" if args.room == "." else args.room,
-            "resume": not args.restart,
-        },
+    if (args.room is not None or args.smells or args.intent or args.mechanism) and not args.repo:
+        p.error("目录、异味复核与设计意图任务需要 --repo")
+    if args.focus and not args.intent:
+        p.error("--focus 只能与 --intent 一起使用")
+    kind = (
+        {"first": "smells", "next": "smells-more", "all": "smells-all"}[args.smells]
+        if args.smells
+        else "intent"
+        if args.intent
+        else "mechanism"
+        if args.mechanism
+        else "room"
+        if args.room is not None
+        else "system"
+        if args.repo
+        else "project"
     )
+    body = {
+        "kind": kind,
+        "repo": args.repo,
+        "version": conf["published"]["repos"].get(args.repo, {}).get("version"),
+        "room": "" if args.room == "." else args.room,
+        "resume": not args.restart,
+    }
+    if args.focus:
+        body["focus"] = args.focus
+    if args.mechanism:
+        body["mechanism"] = args.mechanism
+    job = api(resource + "/jobs", body)
     print(job["id"], job["message"], flush=True)
     if args.wait:
         while job["state"] in ("queued", "running"):

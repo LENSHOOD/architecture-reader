@@ -255,6 +255,7 @@ def review(
         "perKind": PER_KIND,
         "files": facts["indexed"]
         + facts["frontendIndexed"]
+        + facts.get("goIndexed", 0)
         + facts.get("sourceOnly", 0),
         "skipped": len(facts["issues"]),
         "rules": [

@@ -8,6 +8,7 @@ from hashlib import sha256
 
 from . import VERSION
 from .index import ROOT, profile
+from .intent import verify_intent
 from .object_refs import (
     OBJECT_INDEX_SCHEMA,
     compile_objects,
@@ -288,16 +289,13 @@ def bind_scan_origins(snapshot, finding, evidence):
     return {**finding, "origins": origins}
 
 
-def verify(snapshot, facts, analysis):
-    """Check an interpretation against the snapshot before any of it is published.
-
-    Returns the evidence, bound to the blobs and line ranges of the snapshot, and the
-    smell report. An unfinished analysis is continued only when it passes these checks,
-    so they are kept apart from the object index and the payload built below.
-    """
+def _verify(snapshot, facts, analysis):
     evidence = bind_evidence(snapshot, analysis["evidence"])
     validate_model(analysis["model"], evidence, facts)
     validate_groups(analysis["packageAnalysis"], facts, evidence)
+    intent_evidence = None
+    if analysis.get("intent") is not None:
+        intent_evidence = verify_intent(snapshot, analysis["intent"])
     report = analysis.get("smellReport")
     if report is not None:
         require(
@@ -329,11 +327,22 @@ def verify(snapshot, facts, analysis):
                     covered.add(index)
             require(len(covered) == len(sites) and sites, "异味来源未覆盖每处实现")
         evidence.update(proofs)
+    return evidence, report, intent_evidence
+
+
+def verify(snapshot, facts, analysis):
+    """Check an interpretation against the snapshot before any of it is published.
+
+    Returns the evidence, bound to the blobs and line ranges of the snapshot, and the
+    smell report. An unfinished analysis is continued only when it passes these checks,
+    so they are kept apart from the object index and the payload built below.
+    """
+    evidence, report, _ = _verify(snapshot, facts, analysis)
     return evidence, report
 
 
 def materialize(snapshot, facts, analysis):
-    evidence, report = verify(snapshot, facts, analysis)
+    evidence, report, intent_evidence = _verify(snapshot, facts, analysis)
     if report is not None and report["schema"] == 2:
         report = {
             **report,
@@ -342,7 +351,7 @@ def materialize(snapshot, facts, analysis):
             ],
         }
     object_index = validate_object_index(compile_objects(snapshot, facts), snapshot)
-    return {
+    payload = {
         **facts,
         "objectIndex": object_index,
         "schema": 1,
@@ -360,6 +369,10 @@ def materialize(snapshot, facts, analysis):
         "generation": analysis.get("generation", {}),
         "analysisId": sha256(json_bytes(analysis)).hexdigest()[:12],
     }
+    if analysis.get("intent") is not None:
+        payload["intent"] = analysis["intent"]
+        payload["intentEvidence"] = intent_evidence
+    return payload
 
 
 def content_policy(script):
@@ -441,7 +454,7 @@ def publish(payload, output):
     web = ROOT / "web"
     css = "\n".join(
         (web / p).read_text()
-        for p in ("reader.css", "floor-plan.css", "assistant.css", "smells.css")
+        for p in ("reader.css", "floor-plan.css", "assistant.css", "smells.css", "intent.css")
     )
     # One script in dependency order: the view factories first, the reader's core last.
     js = "\n".join(
@@ -462,6 +475,8 @@ def publish(payload, output):
             "city-view.js",
             "curated-view.js",
             "map-view.js",
+            "intent-map.js",
+            "intent-view.js",
             "reader.js",
         )
     )
